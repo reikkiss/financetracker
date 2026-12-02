@@ -62,13 +62,14 @@ async function startServer() {
       const { fileDataBase64, mimeType, fileName, textContent, availableCategories, currency } = req.body || {};
 
       if (!fileDataBase64 && !textContent) {
-        return res.status(400).json({ error: 'No statement file or text provided.' });
+        return res.status(400).json({ ok: false, error: 'No statement file or text provided.' });
       }
 
-      if (fileDataBase64 && mimeType === 'application/pdf') {
+      if (fileDataBase64 && mimeType === 'application/pdf' && !textContent) {
         const pdfBytes = Buffer.from(fileDataBase64, 'base64');
         if (pdfBytes.includes('/Encrypt')) {
           return res.status(400).json({
+            ok: false,
             error: 'This PDF statement is password-protected. Please unlock it in the browser first.'
           });
         }
@@ -96,7 +97,7 @@ Instructions:
 3. Also extract detectedAccountName (e.g. bank/card name if visible, or empty string) and statementPeriod (e.g. "Oct 2026", or empty string).`;
 
       const parts: any[] = [];
-      if (fileDataBase64 && mimeType) {
+      if (!textContent && fileDataBase64 && mimeType) {
         parts.push({
           inlineData: {
             mimeType,
@@ -106,54 +107,74 @@ Instructions:
       }
       if (textContent) {
         parts.push({
-          text: `Statement raw text/CSV content:\n\n${textContent}`
+          text: `Statement extracted text / CSV content:\n\n${String(textContent).slice(0, 120000)}`
         });
       }
       parts.push({ text: promptText });
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: [{ role: 'user', parts }],
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              detectedAccountName: {
-                type: Type.STRING,
-                description: 'Detected bank or credit card account name, or empty string.'
-              },
-              statementPeriod: {
-                type: Type.STRING,
-                description: 'Detected statement period or month/year, or empty string.'
-              },
-              transactions: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    title: { type: Type.STRING },
-                    amount: { type: Type.NUMBER },
-                    type: { type: Type.STRING, enum: ['income', 'expense'] },
-                    category: { type: Type.STRING },
-                    date: { type: Type.STRING },
-                    notes: { type: Type.STRING },
-                    isLoanPayment: { type: Type.BOOLEAN }
-                  },
-                  required: ['title', 'amount', 'type', 'category', 'date', 'isLoanPayment']
-                }
-              }
+      const requestConfig = {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            detectedAccountName: {
+              type: Type.STRING,
+              description: 'Detected bank or credit card account name, or empty string.'
             },
-            required: ['transactions']
-          }
+            statementPeriod: {
+              type: Type.STRING,
+              description: 'Detected statement period or month/year, or empty string.'
+            },
+            transactions: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  title: { type: Type.STRING },
+                  amount: { type: Type.NUMBER },
+                  type: { type: Type.STRING, enum: ['income', 'expense'] },
+                  category: { type: Type.STRING },
+                  date: { type: Type.STRING },
+                  notes: { type: Type.STRING },
+                  isLoanPayment: { type: Type.BOOLEAN }
+                },
+                required: ['title', 'amount', 'type', 'category', 'date', 'isLoanPayment']
+              }
+            }
+          },
+          required: ['transactions']
         }
-      });
+      };
 
-      const rawJson = (response.text ?? '{}').trim();
-      const parsed = JSON.parse(rawJson);
+      let response: any;
+      const primaryModel = 'gemini-4-hydrogen';
+      const fallbackModel = 'gemini-3.1-flash-lite';
+
+      try {
+        response = await ai.models.generateContent({
+          model: primaryModel,
+          contents: [{ role: 'user', parts }],
+          config: requestConfig
+        });
+      } catch (primaryErr: any) {
+        console.warn(`Statement parser ${primaryModel} failed (${primaryErr?.message}), trying ${fallbackModel}...`);
+        response = await ai.models.generateContent({
+          model: fallbackModel,
+          contents: [{ role: 'user', parts }],
+          config: requestConfig
+        });
+      }
+
+      const rawJson = (response?.text ?? '{}')
+        .trim()
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/```$/i, '')
+        .trim();
+      const parsed = JSON.parse(rawJson || '{}');
       const txs = Array.isArray(parsed.transactions) ? parsed.transactions : [];
 
       res.json({
+        ok: true,
         detectedAccountName: parsed.detectedAccountName || '',
         statementPeriod: parsed.statementPeriod || '',
         transactions: txs.map((t: any) => ({
@@ -167,8 +188,15 @@ Instructions:
         })).filter((t: any) => t.amount > 0)
       });
     } catch (err: any) {
+      let readableMsg = err?.message || 'Failed to parse statement file.';
+      try {
+        const inner = JSON.parse(readableMsg);
+        if (inner?.error?.message) readableMsg = inner.error.message;
+      } catch {
+        // leave readableMsg as is
+      }
       const status = getAiErrorStatus(err);
-      res.status(status).json({ error: err?.message || 'Failed to parse statement file' });
+      res.status(status).json({ ok: false, error: readableMsg });
     }
   });
 

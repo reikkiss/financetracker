@@ -22,6 +22,7 @@ export class PdfPasswordError extends Error {
 export interface ParsedStatementResult {
   detectedAccountName: string;
   statementPeriod: string;
+  rawLines: string[];
   transactions: Array<{
     title: string;
     amount: number;
@@ -127,8 +128,8 @@ function parseFlexibleDate(raw: string, fallbackYear: number, fallbackMonth: num
     }
   }
 
-  // DD MMM YYYY, DD-MMM-YYYY, DD MMM, DD/MMM, or compact DDMmm like 08OCT / 03NOV
-  const dmyText = s.match(/^(\d{1,2})[\s\-\/\.]*([a-záéíóúñ]{3,10})(?:[\s\-\/\.,]*(\d{2,4}))?$/i);
+  // DD MMM YYYY, DD-MMM-YYYY, DD de MMM YYYY, DD MMM, DD/MMM, or compact DDMmm like 08OCT / 03NOV
+  const dmyText = s.match(/^(\d{1,2})(?:\s+de\s+|[\s\-\/\.]*)([a-záéíóúñ]{3,12})\.?(?:(?:\s+de\s+|[\s\-\/\.,]*)(\d{2,4}))?$/i);
   if (dmyText) {
     const d = Number(dmyText[1]);
     const mKey = dmyText[2].toLowerCase().replace('.', '');
@@ -215,7 +216,12 @@ function parseFormattedAmount(raw: string): number {
 
 function parseSignedAmount(raw: string): number {
   const val = parseFormattedAmount(raw);
-  const isNeg = raw.includes('-') || (raw.includes('(') && raw.includes(')'));
+  const trimmed = raw.trim();
+  const isNeg =
+    trimmed.startsWith('-') ||
+    trimmed.endsWith('-') ||
+    /-\s*(?:CR|DB|DR)?$/i.test(trimmed) ||
+    (trimmed.includes('(') && trimmed.includes(')'));
   return isNeg ? -val : val;
 }
 
@@ -339,7 +345,7 @@ async function extractPdfRowsWithPositions(file: File, password?: string): Promi
     const groupedRows: PositionedChunk[][] = [];
     for (const chunk of chunks) {
       const lastRow = groupedRows[groupedRows.length - 1];
-      if (lastRow && Math.abs(lastRow[0].y - chunk.y) <= 3.5) {
+      if (lastRow && Math.abs(lastRow[0].y - chunk.y) <= 4.5) {
         lastRow.push(chunk);
       } else {
         groupedRows.push([chunk]);
@@ -435,18 +441,51 @@ export async function parsePdfStatementLocally(
   const layout = detectColumnLayout(rows);
 
   const dateTokenRegex = new RegExp(
-    `^((?:\\d{4}[\\/\\-]\\d{1,2}[\\/\\-]\\d{1,2})|(?:\\d{1,2}[\\s\\-\\/\\.]*${MONTH_TEXT_PATTERN}(?:[\\s\\-\\/\\.,]*\\d{2,4})?)|(?:${MONTH_TEXT_PATTERN}[\\s\\-\\/\\.]*\\d{1,2}(?:[\\s,]+\\d{2,4})?)|(?:\\d{1,2}[\\/\\-]\\d{1,2}(?:[\\/\\-]\\d{2,4})?))\\b`,
+    `^((?:\\d{4}[\\/\\-]\\d{1,2}[\\/\\-]\\d{1,2})|(?:\\d{1,2}(?:\\s+de\\s+|[\\s\\-\\/\\.]*)${MONTH_TEXT_PATTERN}\\.?(?:(?:\\s+de\\s+|[\\s\\-\\/\\.,]*)\\d{2,4})?)|(?:${MONTH_TEXT_PATTERN}\\.?[\\s\\-\\/\\.]*\\d{1,2}(?:[\\s,]+\\d{2,4})?)|(?:\\d{1,2}[\\/\\-]\\d{1,2}(?:[\\/\\-]\\d{2,4})?))\\b`,
     'i'
   );
 
   const amountTokenRegex =
-    /(?:(?:RD\$|US\$|DOP|USD|EUR|\$|€|£)\s*)?[+\-\(]?\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{2})\)?(?:\s*(?:CR|DB|DR))?/gi;
+    /(?:(?:RD\$|US\$|DOP|USD|EUR|\$|€|£)\s*)?[+\-\(]?\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{2})\)?-?(?:\s*(?:CR|DB|DR))?/gi;
+
+  const decimalAmountPattern =
+    /((?:RD\$|US\$|DOP|USD|EUR|\$|€|£)\s*)?([+\-\(]?\d{1,3}(?:,\d{3})*\.\d{2}|[+\-\(]?\d{1,3}(?:\.\d{3})*,\d{2}|[+\-\(]?\d+[.,]\d{2})\)?(\s*-)?(?:\s*(CR|DB|DR))?/gi;
+
+  const hasDateStart = (text: string): boolean => {
+    const cleaned = stripLeadingRefTokens(text);
+    if (dateTokenRegex.test(cleaned)) return true;
+    const shortPref = cleaned.match(/^[A-Z0-9\-]{1,16}\s+(.+)$/i);
+    return Boolean(shortPref && dateTokenRegex.test(shortPref[1]));
+  };
+
+  // Pre-merge wrapped rows where a date-starting transaction row has its amount on the immediately following row
+  const mergedRows: PdfRowMeta[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const cur = rows[i];
+    if (
+      !SKIP_SUMMARY_PATTERNS.some(p => p.test(cur.text)) &&
+      hasDateStart(cur.text) &&
+      !new RegExp(decimalAmountPattern.source, 'i').test(cur.text) &&
+      i + 1 < rows.length
+    ) {
+      const next = rows[i + 1];
+      if (!hasDateStart(next.text) && !SKIP_SUMMARY_PATTERNS.some(p => p.test(next.text))) {
+        mergedRows.push({
+          text: `${cur.text} ${next.text}`.replace(/\s+/g, ' ').trim(),
+          chunks: [...cur.chunks, ...next.chunks]
+        });
+        i++;
+        continue;
+      }
+    }
+    mergedRows.push(cur);
+  }
 
   const transactions: ParsedStatementResult['transactions'] = [];
   let runningBalance: number | null = layout.openingBalance;
 
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i];
+  for (let i = 0; i < mergedRows.length; i++) {
+    const row = mergedRows[i];
     const rawLine = row.text;
     if (SKIP_SUMMARY_PATTERNS.some(p => p.test(rawLine))) continue;
 
@@ -456,8 +495,8 @@ export async function parsePdfStatementLocally(
     let workingAfterDate = preCleaned;
 
     if (!dateMatch) {
-      // Also allow a single short alphanumeric ref token (2-16 chars) before date
-      const shortPrefix = preCleaned.match(/^[A-Z0-9\-]{2,16}\s+(.+)$/i);
+      // Also allow a single short alphanumeric ref token (1-16 chars) before date
+      const shortPrefix = preCleaned.match(/^[A-Z0-9\-]{1,16}\s+(.+)$/i);
       if (shortPrefix) {
         const innerMatch = shortPrefix[1].match(dateTokenRegex);
         if (innerMatch) {
@@ -489,9 +528,8 @@ export async function parsePdfStatementLocally(
       isCredit: boolean;
       isNegative: boolean;
     }> = [];
-    const decimalAmountPattern =
-      /((?:RD\$|US\$|DOP|USD|EUR|\$|€|£)\s*)?([+\-\(]?\d{1,3}(?:,\d{3})*\.\d{2}|[+\-\(]?\d{1,3}(?:\.\d{3})*,\d{2}|[+\-\(]?\d+[.,]\d{2})\)?(?:\s*(CR|DB|DR))?/gi;
 
+    decimalAmountPattern.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = decimalAmountPattern.exec(remainder)) !== null) {
       const full = m[0];
@@ -499,8 +537,9 @@ export async function parsePdfStatementLocally(
       if (val <= 0) continue;
       if (!/[.,]\d{2}$/.test(m[2].replace(/[+\-\(\)]/g, ''))) continue;
       const currencyHint = (m[1] || '').toUpperCase();
-      const suffix = (m[3] || '').toUpperCase();
-      const isNeg = full.includes('-') || (full.includes('(') && full.includes(')'));
+      const trailingMinus = Boolean(m[3]);
+      const suffix = (m[4] || '').toUpperCase();
+      const isNeg = trailingMinus || full.includes('-') || (full.includes('(') && full.includes(')'));
       const isCredit = suffix === 'CR' || full.trim().startsWith('+');
       rawAmountMatches.push({
         full,
@@ -618,6 +657,7 @@ export async function parsePdfStatementLocally(
   return {
     detectedAccountName: meta.accountName,
     statementPeriod: meta.period,
+    rawLines: lines,
     transactions
   };
 }

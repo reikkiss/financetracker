@@ -387,15 +387,32 @@ export default function StatementUploadModal({
           };
         }
       } else if (isPdf) {
-        const { parsePdfStatementLocally } = await import('../utils/pdfStatementParser');
-        const pdfParsed = await parsePdfStatementLocally(file, availableCategories, currencyCode, passwordAttempt);
-        if (pdfParsed.transactions.length > 0 || passwordAttempt !== undefined) {
-          data = pdfParsed;
+        try {
+          const { parsePdfStatementLocally } = await import('../utils/pdfStatementParser');
+          const pdfParsed = await parsePdfStatementLocally(file, availableCategories, currencyCode, passwordAttempt);
+          if (pdfParsed.transactions.length > 0) {
+            data = pdfParsed;
+          } else if (pdfParsed.rawLines && pdfParsed.rawLines.length > 0) {
+            const joinedText = pdfParsed.rawLines.join('\n').trim();
+            if (joinedText.length >= 40) {
+              // Send extracted text to AI parser instead of binary so encrypted/custom-layout PDFs work smoothly
+              payload.textContent = joinedText;
+              delete payload.fileDataBase64;
+              delete payload.mimeType;
+            }
+          }
+        } catch (pdfErr: any) {
+          if (pdfErr?.name === 'PdfPasswordError') {
+            throw pdfErr;
+          }
+          // Non-password local PDF extraction failure: still allow backend AI fallback if file is small enough
+          console.warn('Local PDF parser warning, falling back to backend:', pdfErr?.message || pdfErr);
         }
       }
 
-      // Fall back to backend OCR only for images or unencrypted scanned PDFs with no extractable text transactions
+      // Fall back to backend AI parsing for scanned PDFs, images, or non-standard PDF layouts
       if (!data) {
+        let serverErrorMsg: string | null = null;
         try {
           const response = await fetch(getApiUrl('/api/ai/parse-statement'), {
             method: 'POST',
@@ -405,26 +422,36 @@ export default function StatementUploadModal({
           const contentType = response.headers.get('content-type') || '';
           if (contentType.includes('application/json')) {
             const respData = await response.json();
-            if (!response.ok) {
-              throw new Error(respData.error || 'Failed to parse statement.');
+            if (!response.ok || respData?.ok === false || respData?.error) {
+              const errMsg = String(respData?.error || 'Failed to parse statement.');
+              serverErrorMsg = errMsg;
+              throw new Error(errMsg);
             }
             data = respData;
           } else if (isPdf) {
             throw new Error(
-              'Could not extract text transactions from this PDF (it may be a scanned image). Please upload a text-based PDF or CSV statement.'
+              payload.textContent
+                ? 'The statement AI parser is temporarily busy. Please try again in a few seconds.'
+                : 'Could not extract text transactions from this PDF (it may be a scanned image). Please upload a text-based PDF or CSV statement.'
             );
           } else {
             throw new Error(
-              'Image OCR statement parsing requires the backend server. Please upload a PDF or CSV statement when running on GitHub Pages.'
+              'Image OCR statement parsing requires the backend server. Please upload a PDF or CSV statement.'
             );
           }
         } catch (networkErr: any) {
           if (networkErr?.name === 'PdfPasswordError') {
             throw networkErr;
           }
+          if (serverErrorMsg) {
+            throw new Error(serverErrorMsg);
+          }
+          if (networkErr instanceof Error && networkErr.message && !/failed to fetch/i.test(networkErr.message)) {
+            throw networkErr;
+          }
           if (isPdf) {
             throw new Error(
-              'Could not extract text transactions from this PDF (it may be a scanned image). Please upload a text-based PDF or CSV statement.'
+              'Unable to reach the AI statement parser for this PDF right now. Please try again or upload a CSV statement.'
             );
           }
           throw networkErr;
