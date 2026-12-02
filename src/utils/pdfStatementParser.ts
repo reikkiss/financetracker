@@ -69,7 +69,7 @@ const MONTH_MAP: Record<string, number> = {
 };
 
 const MONTH_TEXT_PATTERN =
-  '(?:ene(?:ro)?|feb(?:rero)?|mar(?:zo)?|abr(?:il)?|may(?:o)?|jun(?:io)?|jul(?:io)?|ago(?:sto)?|sep(?:t|tiembre)?|set(?:iembre)?|oct(?:ubre)?|nov(?:iembre)?|dic(?:iembre)?|jan(?:uary)?|apr(?:il)?|aug(?:ust)?|dec(?:ember)?)';
+  '(?:ene(?:ro)?|feb(?:ruary|rero)?|mar(?:ch|zo)?|abr(?:il)?|may(?:o)?|jun(?:e|io)?|jul(?:y|io)?|ago(?:sto)?|sep(?:t(?:ember|iembre)?|tiembre)?|set(?:iembre)?|oct(?:ober|ubre)?|nov(?:ember|iembre)?|dic(?:iembre)?|jan(?:uary)?|apr(?:il)?|aug(?:ust)?|dec(?:ember)?)';
 
 function inferStatementYearAndMonth(fileName: string, lines: string[]): { year: number; month: number; period: string; accountName: string } {
   const combined = `${fileName}\n${lines.slice(0, 40).join('\n')}`;
@@ -446,35 +446,57 @@ export async function parsePdfStatementLocally(
   );
 
   const amountTokenRegex =
-    /(?:(?:RD\$|US\$|DOP|USD|EUR|\$|€|£)\s*)?[+\-\(]?\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{2})\)?-?(?:\s*(?:CR|DB|DR))?/gi;
+    /[+\-\(]?(?:(?:RD\$|US\$|DOP|USD|EUR|\$|€|£)\s*)?[+\-\(]?\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{2})\)?-?(?:\s*(?:CR|DB|DR))?/gi;
 
   const decimalAmountPattern =
-    /((?:RD\$|US\$|DOP|USD|EUR|\$|€|£)\s*)?([+\-\(]?\d{1,3}(?:,\d{3})*\.\d{2}|[+\-\(]?\d{1,3}(?:\.\d{3})*,\d{2}|[+\-\(]?\d+[.,]\d{2})\)?(\s*-)?(?:\s*(CR|DB|DR))?/gi;
+    /([+\-\(]?\s*(?:RD\$|US\$|DOP|USD|EUR|\$|€|£)\s*)?([+\-\(]?\d{1,3}(?:,\d{3})*\.\d{2}|[+\-\(]?\d{1,3}(?:\.\d{3})*,\d{2}|[+\-\(]?\d+[.,]\d{2})\)?(\s*-)?(?:\s*(CR|DB|DR))?/gi;
 
-  const hasDateStart = (text: string): boolean => {
+  const matchDateAtStart = (text: string): { match: RegExpMatchArray; afterSource: string } | null => {
     const cleaned = stripLeadingRefTokens(text);
-    if (dateTokenRegex.test(cleaned)) return true;
-    const shortPref = cleaned.match(/^[A-Z0-9\-]{1,16}\s+(.+)$/i);
-    return Boolean(shortPref && dateTokenRegex.test(shortPref[1]));
+    const direct = cleaned.match(dateTokenRegex);
+    if (direct) return { match: direct, afterSource: cleaned };
+    // Allow 1-2 short reference/card tokens before date (e.g. "4521 15/11/2026 ..." or "REF 991 15 NOV ...")
+    const oneTok = cleaned.match(/^[A-Z0-9\-#*]{1,18}\s+(.+)$/i);
+    if (oneTok) {
+      const m1 = oneTok[1].match(dateTokenRegex);
+      if (m1) return { match: m1, afterSource: oneTok[1] };
+      const twoTok = oneTok[1].match(/^[A-Z0-9\-#*]{1,18}\s+(.+)$/i);
+      if (twoTok) {
+        const m2 = twoTok[1].match(dateTokenRegex);
+        if (m2) return { match: m2, afterSource: twoTok[1] };
+      }
+    }
+    return null;
   };
 
-  // Pre-merge wrapped rows where a date-starting transaction row has its amount on the immediately following row
+  // Pre-merge wrapped rows where a date-starting transaction row has its amount on the following 1-3 lines
   const mergedRows: PdfRowMeta[] = [];
   for (let i = 0; i < rows.length; i++) {
     const cur = rows[i];
     if (
       !SKIP_SUMMARY_PATTERNS.some(p => p.test(cur.text)) &&
-      hasDateStart(cur.text) &&
-      !new RegExp(decimalAmountPattern.source, 'i').test(cur.text) &&
-      i + 1 < rows.length
+      matchDateAtStart(cur.text) &&
+      !new RegExp(decimalAmountPattern.source, 'i').test(cur.text)
     ) {
-      const next = rows[i + 1];
-      if (!hasDateStart(next.text) && !SKIP_SUMMARY_PATTERNS.some(p => p.test(next.text))) {
-        mergedRows.push({
-          text: `${cur.text} ${next.text}`.replace(/\s+/g, ' ').trim(),
-          chunks: [...cur.chunks, ...next.chunks]
-        });
-        i++;
+      let combinedText = cur.text;
+      let combinedChunks = [...cur.chunks];
+      let j = i + 1;
+      while (j < rows.length && j <= i + 3) {
+        const next = rows[j];
+        if (matchDateAtStart(next.text) || SKIP_SUMMARY_PATTERNS.some(p => p.test(next.text))) {
+          break;
+        }
+        combinedText = `${combinedText} ${next.text}`.replace(/\s+/g, ' ').trim();
+        combinedChunks = [...combinedChunks, ...next.chunks];
+        if (new RegExp(decimalAmountPattern.source, 'i').test(next.text)) {
+          j++;
+          break;
+        }
+        j++;
+      }
+      if (j > i + 1) {
+        mergedRows.push({ text: combinedText, chunks: combinedChunks });
+        i = j - 1;
         continue;
       }
     }
@@ -489,34 +511,24 @@ export async function parsePdfStatementLocally(
     const rawLine = row.text;
     if (SKIP_SUMMARY_PATTERNS.some(p => p.test(rawLine))) continue;
 
-    // Strip any leading reference number (e.g., 85130076282640957207059) before matching the date
-    const preCleaned = stripLeadingRefTokens(rawLine);
-    let dateMatch = preCleaned.match(dateTokenRegex);
-    let workingAfterDate = preCleaned;
-
-    if (!dateMatch) {
-      // Also allow a single short alphanumeric ref token (1-16 chars) before date
-      const shortPrefix = preCleaned.match(/^[A-Z0-9\-]{1,16}\s+(.+)$/i);
-      if (shortPrefix) {
-        const innerMatch = shortPrefix[1].match(dateTokenRegex);
-        if (innerMatch) {
-          dateMatch = innerMatch;
-          workingAfterDate = shortPrefix[1];
-        }
-      }
-    }
-
-    if (!dateMatch) continue;
+    const dateFound = matchDateAtStart(rawLine);
+    if (!dateFound) continue;
+    const dateMatch = dateFound.match;
+    const workingAfterDate = dateFound.afterSource;
 
     const parsedDate = parseFlexibleDate(dateMatch[1], meta.year, meta.month);
     if (!parsedDate) continue;
 
     let remainder = stripLeadingRefTokens(workingAfterDate.slice(dateMatch[0].length));
 
+    // Strip optional timestamp right after date (e.g., 14:32:05 or 02:15 PM)
+    remainder = remainder.replace(/^\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:AM|PM))?\b\s*/i, '');
+
     // Strip optional second date (e.g., ENTRADA + TRANSAC. on Popular bank statements, or posting date on CC)
     const secondDateMatch = remainder.match(dateTokenRegex);
     if (secondDateMatch && parseFlexibleDate(secondDateMatch[1], meta.year, meta.month)) {
       remainder = stripLeadingRefTokens(remainder.slice(secondDateMatch[0].length));
+      remainder = remainder.replace(/^\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:AM|PM))?\b\s*/i, '');
     }
 
     // Find all formatted monetary amounts with 2 decimals in remainder

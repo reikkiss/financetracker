@@ -2,7 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import path from 'path';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 
 function getAiClient() {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -58,29 +58,46 @@ async function startServer() {
 
   // Statement Parser Endpoint using Gemini API (supports PDF, images, CSV, TXT)
   app.post('/api/ai/parse-statement', async (req, res) => {
-    try {
-      const { fileDataBase64, mimeType, fileName, textContent, availableCategories, currency } = req.body || {};
+    const { fileDataBase64, mimeType, fileName, textContent, availableCategories, currency } = req.body || {};
 
-      if (!fileDataBase64 && !textContent) {
-        return res.status(400).json({ ok: false, error: 'No statement file or text provided.' });
+    if (!fileDataBase64 && !textContent) {
+      return res.status(400).json({ ok: false, error: 'No statement file or text provided.' });
+    }
+
+    if (fileDataBase64 && mimeType === 'application/pdf' && !textContent) {
+      const pdfBytes = Buffer.from(fileDataBase64, 'base64');
+      if (pdfBytes.includes('/Encrypt')) {
+        return res.status(400).json({
+          ok: false,
+          error: 'This PDF statement is password-protected. Please unlock it in the browser first.'
+        });
       }
+    }
 
-      if (fileDataBase64 && mimeType === 'application/pdf' && !textContent) {
-        const pdfBytes = Buffer.from(fileDataBase64, 'base64');
-        if (pdfBytes.includes('/Encrypt')) {
-          return res.status(400).json({
-            ok: false,
-            error: 'This PDF statement is password-protected. Please unlock it in the browser first.'
-          });
+    // Stream HTTP 200 JSON headers immediately and send whitespace keepalives every 3s
+    // so reverse proxies (Nginx/Cloud Run) never time out with a 504 HTML page on large statements.
+    res.status(200);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.flushHeaders();
+
+    const keepAliveTimer = setInterval(() => {
+      if (!res.writableEnded) {
+        try {
+          res.write(' ');
+        } catch {
+          // ignore write errors if client closed
         }
       }
+    }, 3000);
 
+    try {
       const ai = getAiClient();
       const categoriesList = Array.isArray(availableCategories) && availableCategories.length > 0
         ? availableCategories.join(', ')
         : 'Salary, Freelance, Groceries, Housing, Subscriptions, Transport, Dining, Entertainment, Utilities, Business, Shopping, Other';
 
-      const promptText = `Extract ALL financial transactions from this bank or credit card statement (${fileName || 'statement'}).
+      const buildPromptText = (chunkHint = '') => `Extract ALL financial transactions from this bank or credit card statement (${fileName || 'statement'})${chunkHint}.
 User's preferred categories: ${categoriesList}.
 User's default currency: ${currency || 'USD'}.
 
@@ -96,23 +113,7 @@ Instructions:
    - isLoanPayment: true if this transaction appears to be a credit card payment, abono, or loan installment payment; otherwise false.
 3. Also extract detectedAccountName (e.g. bank/card name if visible, or empty string) and statementPeriod (e.g. "Oct 2026", or empty string).`;
 
-      const parts: any[] = [];
-      if (!textContent && fileDataBase64 && mimeType) {
-        parts.push({
-          inlineData: {
-            mimeType,
-            data: fileDataBase64,
-          }
-        });
-      }
-      if (textContent) {
-        parts.push({
-          text: `Statement extracted text / CSV content:\n\n${String(textContent).slice(0, 120000)}`
-        });
-      }
-      parts.push({ text: promptText });
-
-      const requestConfig = {
+      const baseSchemaConfig = {
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
@@ -146,38 +147,146 @@ Instructions:
         }
       };
 
-      let response: any;
-      const primaryModel = 'gemini-4-hydrogen';
-      const fallbackModel = 'gemini-3.1-flash-lite';
+      const callWithTimeout = async <T,>(promise: Promise<T>, ms: number, label: string): Promise<T> => {
+        let timer: NodeJS.Timeout | undefined;
+        try {
+          return await Promise.race([
+            promise,
+            new Promise<T>((_resolve, reject) => {
+              timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+            })
+          ]);
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      };
 
-      try {
-        response = await ai.models.generateContent({
-          model: primaryModel,
-          contents: [{ role: 'user', parts }],
-          config: requestConfig
-        });
-      } catch (primaryErr: any) {
-        console.warn(`Statement parser ${primaryModel} failed (${primaryErr?.message}), trying ${fallbackModel}...`);
-        response = await ai.models.generateContent({
-          model: fallbackModel,
-          contents: [{ role: 'user', parts }],
-          config: requestConfig
-        });
+      const runExtractionParts = async (parts: any[], preferFastTextModel: boolean) => {
+        const primaryModel = preferFastTextModel ? 'gemini-3.1-flash-lite' : 'gemini-4-hydrogen';
+        const fallbackModel = preferFastTextModel ? 'gemini-4-hydrogen' : 'gemini-3.1-flash-lite';
+
+        const makeConfig = (modelName: string) =>
+          modelName === 'gemini-4-hydrogen'
+            ? { ...baseSchemaConfig, thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+            : baseSchemaConfig;
+
+        let resp: any;
+        try {
+          resp = await callWithTimeout(
+            ai.models.generateContent({
+              model: primaryModel,
+              contents: [{ role: 'user', parts }],
+              config: makeConfig(primaryModel)
+            }),
+            22000,
+            primaryModel
+          );
+        } catch (primaryErr: any) {
+          console.warn(`Statement parser ${primaryModel} failed (${primaryErr?.message}), trying ${fallbackModel}...`);
+          resp = await callWithTimeout(
+            ai.models.generateContent({
+              model: fallbackModel,
+              contents: [{ role: 'user', parts }],
+              config: makeConfig(fallbackModel)
+            }),
+            28000,
+            fallbackModel
+          );
+        }
+
+        const rawJson = (resp?.text ?? '{}')
+          .trim()
+          .replace(/^```(?:json)?\s*/i, '')
+          .replace(/```$/i, '')
+          .trim();
+        return JSON.parse(rawJson || '{}');
+      };
+
+      let detectedAccountName = '';
+      let statementPeriod = '';
+      let rawTransactions: any[] = [];
+
+      if (textContent) {
+        const lines = String(textContent)
+          .slice(0, 180000)
+          .split(/\r?\n/)
+          .map(l => l.trim())
+          .filter(Boolean);
+
+        const CHUNK_SIZE = 75;
+        if (lines.length <= CHUNK_SIZE + 20) {
+          const parsed = await runExtractionParts(
+            [
+              { text: `Statement extracted text / CSV content:\n\n${lines.join('\n')}` },
+              { text: buildPromptText() }
+            ],
+            true
+          );
+          detectedAccountName = parsed.detectedAccountName || '';
+          statementPeriod = parsed.statementPeriod || '';
+          rawTransactions = Array.isArray(parsed.transactions) ? parsed.transactions : [];
+        } else {
+          // Split large extracted statements into manageable chunks (preserving non-transaction header lines for bank/year context)
+          const headerContext = lines
+            .slice(0, 25)
+            .filter(l => !/\d+[.,]\d{2}\b/.test(l))
+            .slice(0, 12)
+            .join('\n');
+          const chunks: string[] = [];
+          for (let start = 0; start < lines.length; start += CHUNK_SIZE) {
+            const slice = lines.slice(start, start + CHUNK_SIZE).join('\n');
+            chunks.push(
+              start === 0 || !headerContext
+                ? slice
+                : `Statement header info (bank name and period/year context only):\n${headerContext}\n\nTransactions section:\n${slice}`
+            );
+          }
+
+          // Process chunks with concurrency limit of 3
+          const chunkResults: any[] = new Array(chunks.length);
+          let cursor = 0;
+          const worker = async () => {
+            while (cursor < chunks.length) {
+              const idx = cursor++;
+              chunkResults[idx] = await runExtractionParts(
+                [
+                  { text: `Statement extracted text / CSV content (part ${idx + 1}/${chunks.length}):\n\n${chunks[idx]}` },
+                  { text: buildPromptText(` (part ${idx + 1} of ${chunks.length})`) }
+                ],
+                true
+              );
+            }
+          };
+          await Promise.all(Array.from({ length: Math.min(3, chunks.length) }, () => worker()));
+
+          for (const cr of chunkResults) {
+            if (!detectedAccountName && cr?.detectedAccountName) detectedAccountName = cr.detectedAccountName;
+            if (!statementPeriod && cr?.statementPeriod) statementPeriod = cr.statementPeriod;
+            if (Array.isArray(cr?.transactions)) {
+              rawTransactions.push(...cr.transactions);
+            }
+          }
+        }
+      } else {
+        const parsed = await runExtractionParts(
+          [
+            {
+              inlineData: {
+                mimeType,
+                data: fileDataBase64
+              }
+            },
+            { text: buildPromptText() }
+          ],
+          false
+        );
+        detectedAccountName = parsed.detectedAccountName || '';
+        statementPeriod = parsed.statementPeriod || '';
+        rawTransactions = Array.isArray(parsed.transactions) ? parsed.transactions : [];
       }
 
-      const rawJson = (response?.text ?? '{}')
-        .trim()
-        .replace(/^```(?:json)?\s*/i, '')
-        .replace(/```$/i, '')
-        .trim();
-      const parsed = JSON.parse(rawJson || '{}');
-      const txs = Array.isArray(parsed.transactions) ? parsed.transactions : [];
-
-      res.json({
-        ok: true,
-        detectedAccountName: parsed.detectedAccountName || '',
-        statementPeriod: parsed.statementPeriod || '',
-        transactions: txs.map((t: any) => ({
+      const cleanTransactions = rawTransactions
+        .map((t: any) => ({
           title: String(t.title || 'Transaction').slice(0, 180),
           amount: Math.abs(Number(t.amount) || 0),
           type: t.type === 'income' ? 'income' : 'expense',
@@ -185,8 +294,17 @@ Instructions:
           date: /^\d{4}-\d{2}-\d{2}$/.test(String(t.date || '')) ? String(t.date) : new Date().toISOString().split('T')[0],
           notes: String(t.notes || '').slice(0, 400),
           isLoanPayment: Boolean(t.isLoanPayment)
-        })).filter((t: any) => t.amount > 0)
-      });
+        }))
+        .filter((t: any) => t.amount > 0);
+
+      res.end(
+        JSON.stringify({
+          ok: true,
+          detectedAccountName,
+          statementPeriod,
+          transactions: cleanTransactions
+        })
+      );
     } catch (err: any) {
       let readableMsg = err?.message || 'Failed to parse statement file.';
       try {
@@ -195,8 +313,11 @@ Instructions:
       } catch {
         // leave readableMsg as is
       }
-      const status = getAiErrorStatus(err);
-      res.status(status).json({ ok: false, error: readableMsg });
+      if (!res.writableEnded) {
+        res.end(JSON.stringify({ ok: false, error: readableMsg }));
+      }
+    } finally {
+      clearInterval(keepAliveTimer);
     }
   });
 

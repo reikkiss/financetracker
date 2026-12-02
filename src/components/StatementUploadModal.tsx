@@ -414,27 +414,50 @@ export default function StatementUploadModal({
       if (!data) {
         let serverErrorMsg: string | null = null;
         try {
-          const response = await fetch(getApiUrl('/api/ai/parse-statement'), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
-          });
-          const contentType = response.headers.get('content-type') || '';
-          if (contentType.includes('application/json')) {
-            const respData = await response.json();
-            if (!response.ok || respData?.ok === false || respData?.error) {
-              const errMsg = String(respData?.error || 'Failed to parse statement.');
-              serverErrorMsg = errMsg;
-              throw new Error(errMsg);
+          let lastNonJsonStatus = 0;
+          for (let attempt = 0; attempt < 2 && !data; attempt++) {
+            const response = await fetch(getApiUrl('/api/ai/parse-statement'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload)
+            });
+
+            const rawText = await response.text();
+            const trimmed = rawText.trim();
+            let respData: any = null;
+
+            if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+              try {
+                respData = JSON.parse(trimmed);
+              } catch {
+                respData = null;
+              }
             }
-            data = respData;
-          } else if (isPdf) {
-            throw new Error(
-              payload.textContent
-                ? 'The statement AI parser is temporarily busy. Please try again in a few seconds.'
-                : 'Could not extract text transactions from this PDF (it may be a scanned image). Please upload a text-based PDF or CSV statement.'
-            );
-          } else {
+
+            if (respData) {
+              if (!response.ok || respData?.ok === false || respData?.error) {
+                const errMsg = String(respData?.error || 'Failed to parse statement.');
+                serverErrorMsg = errMsg;
+                throw new Error(errMsg);
+              }
+              data = respData;
+              break;
+            }
+
+            lastNonJsonStatus = response.status;
+            if (attempt === 0) {
+              await new Promise(resolve => setTimeout(resolve, 1200));
+            }
+          }
+
+          if (!data) {
+            if (isPdf) {
+              throw new Error(
+                payload.textContent
+                  ? `Statement AI parser returned a non-JSON response (HTTP ${lastNonJsonStatus || 'unknown'}). Please try again or upload a CSV statement.`
+                  : 'Could not extract text transactions from this PDF (it may be a scanned image). Please upload a text-based PDF or CSV statement.'
+              );
+            }
             throw new Error(
               'Image OCR statement parsing requires the backend server. Please upload a PDF or CSV statement.'
             );
