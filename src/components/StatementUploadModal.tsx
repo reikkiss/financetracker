@@ -445,12 +445,22 @@ export default function StatementUploadModal({
             }
 
             lastNonJsonStatus = response.status;
+            if (response.status === 404 || response.status === 405) {
+              break;
+            }
             if (attempt === 0) {
               await new Promise(resolve => setTimeout(resolve, 1200));
             }
           }
 
           if (!data) {
+            if (lastNonJsonStatus === 405 || lastNonJsonStatus === 404) {
+              throw new Error(
+                'AI statement scanning is unavailable on this static site deployment (HTTP ' +
+                  lastNonJsonStatus +
+                  '). Please upload a text-based PDF or CSV statement, or open the full app server URL.'
+              );
+            }
             if (isPdf) {
               throw new Error(
                 payload.textContent

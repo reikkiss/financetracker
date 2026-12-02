@@ -115,10 +115,10 @@ function inferStatementYearAndMonth(fileName: string, lines: string[]): { year: 
 }
 
 function parseFlexibleDate(raw: string, fallbackYear: number, fallbackMonth: number): string | null {
-  const s = raw.trim();
+  const s = raw.trim().replace(/\.$/, '');
 
-  // YYYY-MM-DD or YYYY/MM/DD
-  const iso = s.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+  // YYYY-MM-DD or YYYY/MM/DD or YYYY.MM.DD
+  const iso = s.match(/^(\d{4})[\/\-\.](\d{1,2})[\/\-\.](\d{1,2})$/);
   if (iso) {
     const y = Number(iso[1]);
     const m = Number(iso[2]);
@@ -145,7 +145,7 @@ function parseFlexibleDate(raw: string, fallbackYear: number, fallbackMonth: num
   }
 
   // MMM DD, YYYY or MMM DD or compact OCT08
-  const mdyText = s.match(/^([a-záéíóúñ]{3,10})[\s\-\/\.]*(\d{1,2})(?:[\s,]+(\d{2,4}))?$/i);
+  const mdyText = s.match(/^([a-záéíóúñ]{3,12})\.?[\s\-\/\.]*(\d{1,2})(?:[\s,]+(\d{2,4}))?$/i);
   if (mdyText) {
     const mKey = mdyText[1].toLowerCase().replace('.', '');
     const m = MONTH_MAP[mKey];
@@ -157,8 +157,8 @@ function parseFlexibleDate(raw: string, fallbackYear: number, fallbackMonth: num
     }
   }
 
-  // DD/MM/YYYY or DD-MM-YYYY or MM/DD/YYYY
-  const numericFull = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+  // DD/MM/YYYY or DD-MM-YYYY or DD.MM.YYYY or MM/DD/YYYY
+  const numericFull = s.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})$/);
   if (numericFull) {
     const p1 = Number(numericFull[1]);
     const p2 = Number(numericFull[2]);
@@ -175,8 +175,8 @@ function parseFlexibleDate(raw: string, fallbackYear: number, fallbackMonth: num
     }
   }
 
-  // DD/MM or DD-MM (without year)
-  const numericShort = s.match(/^(\d{1,2})[\/\-](\d{1,2})$/);
+  // DD/MM or DD-MM or DD.MM (without year)
+  const numericShort = s.match(/^(\d{1,2})[\/\-\.](\d{1,2})$/);
   if (numericShort) {
     const p1 = Number(numericShort[1]);
     const p2 = Number(numericShort[2]);
@@ -345,7 +345,7 @@ async function extractPdfRowsWithPositions(file: File, password?: string): Promi
     const groupedRows: PositionedChunk[][] = [];
     for (const chunk of chunks) {
       const lastRow = groupedRows[groupedRows.length - 1];
-      if (lastRow && Math.abs(lastRow[0].y - chunk.y) <= 4.5) {
+      if (lastRow && Math.abs(lastRow[0].y - chunk.y) <= 3.5) {
         lastRow.push(chunk);
       } else {
         groupedRows.push([chunk]);
@@ -354,7 +354,8 @@ async function extractPdfRowsWithPositions(file: File, password?: string): Promi
 
     for (const row of groupedRows) {
       row.sort((a, b) => a.x - b.x);
-      const text = row.map(c => c.str).join(' ').replace(/\s+/g, ' ').trim();
+      const rawText = row.map(c => c.str).join(' ').replace(/\s+/g, ' ').trim();
+      const text = normalizePdfRowText(rawText);
       if (text) {
         allRows.push({ text, chunks: row });
       }
@@ -362,6 +363,16 @@ async function extractPdfRowsWithPositions(file: File, password?: string): Promi
   }
 
   return allRows;
+}
+
+function normalizePdfRowText(text: string): string {
+  return text
+    .replace(/(RD|US)\s+\$/gi, '$1$')
+    .replace(/(\d)\s*,\s*(\d{3})\b/g, '$1,$2')
+    .replace(/(\d)\s+([.,]\d{2})(?=\s|$|[^\d])/g, '$1$2')
+    .replace(/(^|\s)-\s+(\d)/g, '$1-$2')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 export async function extractPdfTextLines(file: File, password?: string): Promise<string[]> {
@@ -440,10 +451,11 @@ export async function parsePdfStatementLocally(
   const meta = inferStatementYearAndMonth(file.name, lines);
   const layout = detectColumnLayout(rows);
 
-  const dateTokenRegex = new RegExp(
-    `^((?:\\d{4}[\\/\\-]\\d{1,2}[\\/\\-]\\d{1,2})|(?:\\d{1,2}(?:\\s+de\\s+|[\\s\\-\\/\\.]*)${MONTH_TEXT_PATTERN}\\.?(?:(?:\\s+de\\s+|[\\s\\-\\/\\.,]*)\\d{2,4})?)|(?:${MONTH_TEXT_PATTERN}\\.?[\\s\\-\\/\\.]*\\d{1,2}(?:[\\s,]+\\d{2,4})?)|(?:\\d{1,2}[\\/\\-]\\d{1,2}(?:[\\/\\-]\\d{2,4})?))\\b`,
-    'i'
-  );
+  const coreDateGroup =
+    `(?:\\d{4}[\\/\\-\\.]\\d{1,2}[\\/\\-\\.]\\d{1,2})|(?:\\d{1,2}(?:\\s+de\\s+|[\\s\\-\\/\\.]*)${MONTH_TEXT_PATTERN}\\.?(?:(?:\\s+de\\s+|[\\s\\-\\/\\.,]*)\\d{2,4})?)|(?:${MONTH_TEXT_PATTERN}\\.?[\\s\\-\\/\\.]*\\d{1,2}(?:[\\s,]+\\d{2,4})?)|(?:\\d{1,2}[\\/\\-\\.]\\d{1,2}(?:[\\/\\-\\.]\\d{2,4})?)`;
+
+  const dateTokenRegex = new RegExp(`^(${coreDateGroup})(?=\\s|$|[,;|])`, 'i');
+  const anywhereDateRegex = new RegExp(`(?:^|\\s)(${coreDateGroup})(?=\\s|$|[,;|])`, 'gi');
 
   const amountTokenRegex =
     /[+\-\(]?(?:(?:RD\$|US\$|DOP|USD|EUR|\$|€|£)\s*)?[+\-\(]?\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{2})\)?-?(?:\s*(?:CR|DB|DR))?/gi;
@@ -664,6 +676,114 @@ export async function parsePdfStatementLocally(
       notes: notes.slice(0, 400),
       isLoanPayment
     });
+  }
+
+  // Pass 2 fallback: if strict start-of-line date matching found 0 transactions,
+  // support statements with dates anywhere in the row (e.g. Desc | Date | Amount)
+  // OR neobank statements with standalone date-subheader lines grouping transactions below them.
+  if (transactions.length === 0) {
+    let activeGroupDate: string | null = null;
+    for (let i = 0; i < rows.length; i++) {
+      const rawLine = rows[i].text;
+      if (SKIP_SUMMARY_PATTERNS.some(p => p.test(rawLine))) continue;
+
+      let parsedDate: string | null = null;
+      let lineWithoutDate = rawLine;
+
+      anywhereDateRegex.lastIndex = 0;
+      const dateHits: Array<{ raw: string; parsed: string; index: number; length: number }> = [];
+      let dm: RegExpExecArray | null;
+      while ((dm = anywhereDateRegex.exec(rawLine)) !== null) {
+        const pd = parseFlexibleDate(dm[1], meta.year, meta.month);
+        if (pd) {
+          dateHits.push({
+            raw: dm[1],
+            parsed: pd,
+            index: dm.index + (dm[0].length - dm[1].length),
+            length: dm[1].length
+          });
+        }
+      }
+
+      if (dateHits.length > 0) {
+        parsedDate = dateHits[0].parsed;
+        // Remove up to 2 detected date tokens from line to isolate description & amounts
+        let stripped = rawLine;
+        for (const hit of dateHits.slice(0, 2).reverse()) {
+          stripped = `${stripped.slice(0, hit.index)} ${stripped.slice(hit.index + hit.length)}`;
+        }
+        lineWithoutDate = stripped.replace(/\s+/g, ' ').trim();
+      }
+
+      // Check for decimal amounts on this line
+      const amounts: Array<{ full: string; index: number; value: number; isNegative: boolean; isCredit: boolean }> = [];
+      decimalAmountPattern.lastIndex = 0;
+      let am: RegExpExecArray | null;
+      while ((am = decimalAmountPattern.exec(lineWithoutDate)) !== null) {
+        const full = am[0];
+        const val = parseFormattedAmount(am[2]);
+        if (val <= 0) continue;
+        if (!/[.,]\d{2}$/.test(am[2].replace(/[+\-\(\)]/g, ''))) continue;
+        const trailingMinus = Boolean(am[3]);
+        const suffix = (am[4] || '').toUpperCase();
+        amounts.push({
+          full,
+          index: am.index,
+          value: val,
+          isNegative: trailingMinus || full.includes('-') || (full.includes('(') && full.includes(')')),
+          isCredit: suffix === 'CR' || full.trim().startsWith('+')
+        });
+      }
+
+      // If line has a valid date and no amounts and short text, treat as a date group subheader
+      if (parsedDate && amounts.length === 0 && lineWithoutDate.length <= 24) {
+        activeGroupDate = parsedDate;
+        continue;
+      }
+
+      const effectiveDate = parsedDate || activeGroupDate;
+      if (!effectiveDate || amounts.length === 0) continue;
+
+      const chosen = amounts.length >= 2 && layout.hasRunningBalanceTable ? amounts[amounts.length - 2] : amounts[0];
+      let titlePart = lineWithoutDate.replace(amountTokenRegex, ' ');
+      titlePart = stripLeadingRefTokens(titlePart)
+        .replace(/^\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:AM|PM))?\b\s*/i, '')
+        .replace(/\b(?:RD\$|US\$|DOP|USD)\s*\.00\b/gi, '')
+        .replace(/\b(?:RD\$|US\$|DOP|USD)\b/gi, '')
+        .replace(/^\s*[-–|•]+\s*/, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+      if (!titlePart || titlePart.length < 2) continue;
+      if (SKIP_SUMMARY_PATTERNS.some(p => p.test(titlePart))) continue;
+
+      const lowerTitle = titlePart.toLowerCase();
+      const isTaxOrFee = /\b(?:impuesto|dgii|itbis|comisi[oó]n|cargo\s+por|fee|tax)\b/i.test(lowerTitle);
+      const isPaymentKeyword =
+        !isTaxOrFee &&
+        /\b(?:pago|abono|payment|pay\s+thank\s+you|pago\s+tarjeta|pago\s+tc|pago\s+recibido)\b/i.test(lowerTitle);
+      const isIncomeKeyword =
+        /\b(?:cashback|devoluci[oó]n|reembolso|refund|dep[oó]sito|deposit|transf(?:erencia)?\s+rec(?:ibida)?|cr[eé]dito(?:\s+a\s+favor)?|intereses?\s+ganados?|n[oó]mina|salary|payroll)\b/i.test(
+          lowerTitle
+        );
+
+      const type: 'income' | 'expense' =
+        chosen.isNegative
+          ? 'expense'
+          : isIncomeKeyword || (chosen.isCredit && !isPaymentKeyword)
+          ? 'income'
+          : 'expense';
+
+      transactions.push({
+        title: titlePart.slice(0, 180),
+        amount: chosen.value,
+        type,
+        category: inferCategory(titlePart, availableCategories).slice(0, 45),
+        date: effectiveDate,
+        notes: '',
+        isLoanPayment: isPaymentKeyword && type === 'expense'
+      });
+    }
   }
 
   return {
