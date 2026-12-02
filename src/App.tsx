@@ -1060,20 +1060,32 @@ export default function App() {
     let workingBudgets = await ensureBudgetsForCategories(categoryTotals, budgets);
     const allTouchedIds = new Set<string>();
     const updatedTxsMap = new Map<string, Transaction>();
+    const consumedPendingIds = new Set<string>();
+    const opsToWrite: Array<{ id: string; data: Transaction; opType: OperationType }> = [];
 
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i];
       const baseBudgetId = r.budgetId || '';
       const stmtAmt = Math.abs(Number(r.amount) || 0);
+      if (stmtAmt <= 0) continue;
 
-      // Fuzzy match against existing pending (flotante) email transactions
-      const matchedPending = findFuzzyPendingMatch(transactions, {
-        budgetId: baseBudgetId,
-        amount: stmtAmt,
-        date: r.date || new Date().toISOString().split('T')[0]
-      });
+      const isTransferTx = Boolean(r.isTransfer && r.budgetId && r.transferToBudgetId && r.budgetId !== r.transferToBudgetId);
+      const incomingType: 'income' | 'expense' = isTransferTx ? 'expense' : r.type === 'income' ? 'income' : 'expense';
+
+      // Fuzzy match ONLY against explicitly pending (flotante) transactions, 1-to-1
+      const matchedPending = findFuzzyPendingMatch(
+        transactions,
+        {
+          budgetId: baseBudgetId,
+          amount: stmtAmt,
+          date: r.date || new Date().toISOString().split('T')[0],
+          type: incomingType
+        },
+        consumedPendingIds
+      );
 
       if (matchedPending) {
+        consumedPendingIds.add(matchedPending.id);
         const updatedPending: Transaction = stripUndefined({
           ...matchedPending,
           amount: stmtAmt,
@@ -1088,15 +1100,11 @@ export default function App() {
         reverted.touchedIds.forEach(tid => allTouchedIds.add(tid));
         applied.touchedIds.forEach(tid => allTouchedIds.add(tid));
 
-        updatedTxsMap.set(updatedPending.id, applied.enrichedTx);
-        try {
-          await setDoc(doc(db, 'transactions', updatedPending.id), applied.enrichedTx);
-        } catch (err) {
-          handleFirestoreError(err, OperationType.UPDATE, `transactions/${updatedPending.id}`);
-        }
+        const cleanUpdated = stripUndefined(applied.enrichedTx);
+        updatedTxsMap.set(updatedPending.id, cleanUpdated);
+        opsToWrite.push({ id: updatedPending.id, data: cleanUpdated, opType: OperationType.UPDATE });
       } else {
         const id = `tx_${baseTs}_${i}`;
-        const isTransferTx = Boolean(r.isTransfer && r.budgetId && r.transferToBudgetId && r.budgetId !== r.transferToBudgetId);
         const targetBudget = isTransferTx && r.transferToBudgetId ? workingBudgets.find(b => b.id === r.transferToBudgetId) : undefined;
         const isDebtPay = Boolean(
           r.isLoanPayment ||
@@ -1107,7 +1115,7 @@ export default function App() {
           userId: firebaseUser.uid,
           title: (r.title || 'Transaction').trim().slice(0, 200),
           amount: stmtAmt,
-          type: isTransferTx ? 'expense' : r.type === 'income' ? 'income' : 'expense',
+          type: incomingType,
           category: (isTransferTx ? (isDebtPay ? 'Debt Payment' : (r.category || 'Transfer')) : r.category || 'Other').trim().slice(0, 50),
           date: (r.date || new Date().toISOString().split('T')[0]).slice(0, 20),
           notes: (r.notes || '').trim().slice(0, 500),
@@ -1123,12 +1131,23 @@ export default function App() {
         workingBudgets = nextBudgets;
         touchedIds.forEach(tid => allTouchedIds.add(tid));
 
-        try {
-          await setDoc(doc(db, 'transactions', id), stripUndefined(enrichedTx));
-          createdTxs.push(enrichedTx);
-        } catch (err) {
-          handleFirestoreError(err, OperationType.CREATE, `transactions/${id}`);
-        }
+        const cleanCreated = stripUndefined(enrichedTx);
+        createdTxs.push(cleanCreated);
+        opsToWrite.push({ id, data: cleanCreated, opType: OperationType.CREATE });
+      }
+    }
+
+    const BATCH_LIMIT = 400;
+    for (let start = 0; start < opsToWrite.length; start += BATCH_LIMIT) {
+      const slice = opsToWrite.slice(start, start + BATCH_LIMIT);
+      const batch = writeBatch(db);
+      for (const op of slice) {
+        batch.set(doc(db, 'transactions', op.id), op.data);
+      }
+      try {
+        await batch.commit();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `transactions/batch_${start}`);
       }
     }
 

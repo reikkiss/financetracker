@@ -405,12 +405,15 @@ function detectColumnLayout(rows: PdfRowMeta[]): ColumnLayoutHints {
       /(?:CR[EÉ]DITO|DEP[OÓ]SITOS|ABONOS)/.test(upper) &&
       /(?:BALANCE|SALDO)/.test(upper);
 
-    if (looksLikeTableHeader || (/(?:DETALLE|DESCRIPCI[OÓ]N)/.test(upper) && /(?:BALANCE|SALDO)\s*(?:RD\$|US\$|$)/.test(upper))) {
+    if (
+      looksLikeTableHeader ||
+      (/(?:DETALLE|DESCRIPCI[OÓ]N|CONCEPTO|MONTO|FECHA)/.test(upper) && /(?:BALANCE|SALDO)\b/.test(upper))
+    ) {
       hasRunningBalanceTable = true;
       for (const ch of row.chunks) {
         const cUpper = ch.str.toUpperCase();
-        if (debitX === null && /^(?:D[EÉ]BITO|RETIROS)/.test(cUpper)) debitX = ch.x;
-        if (creditX === null && /^(?:CR[EÉ]DITO|DEP[OÓ]SITOS)/.test(cUpper)) creditX = ch.x;
+        if (debitX === null && /^(?:D[EÉ]BITO|RETIROS|CARGOS)/.test(cUpper)) debitX = ch.x;
+        if (creditX === null && /^(?:CR[EÉ]DITO|DEP[OÓ]SITOS|ABONOS)/.test(cUpper)) creditX = ch.x;
         if (balanceX === null && /^(?:BALANCE|SALDO)/.test(cUpper)) balanceX = ch.x;
       }
     }
@@ -614,18 +617,24 @@ export async function parsePdfStatementLocally(
         }
       }
     } else if (rawAmountMatches.length >= 2) {
+      const normCur = (hint: string) =>
+        hint.includes('RD') || hint.includes('DOP')
+          ? 'DOP'
+          : hint.includes('US')
+          ? 'USD'
+          : hint.includes('EUR') || hint.includes('€')
+          ? 'EUR'
+          : '';
+      const distinctCurrencies = new Set(rawAmountMatches.map(a => normCur(a.currencyHint)).filter(Boolean));
       const prefUpper = preferredCurrency.toUpperCase();
-      const matchedPref = rawAmountMatches.find(a =>
-        prefUpper === 'DOP'
-          ? a.currencyHint.includes('RD') || a.currencyHint.includes('DOP')
-          : prefUpper === 'USD'
-          ? a.currencyHint.includes('US')
-          : false
-      );
-      if (matchedPref) {
-        chosen = matchedPref;
-      } else if (rawAmountMatches.length === 2 && !rawAmountMatches[0].currencyHint && !rawAmountMatches[1].currencyHint) {
-        chosen = rawAmountMatches[0];
+
+      if (distinctCurrencies.size >= 2) {
+        const matchedPref = rawAmountMatches.find(a => normCur(a.currencyHint) === prefUpper);
+        chosen = matchedPref || rawAmountMatches[0];
+      } else {
+        // When both amounts share the same currency (e.g. Transaction + Running Balance), the first is the transaction amount
+        const hinted = rawAmountMatches.find(a => Boolean(a.currencyHint));
+        chosen = hinted || rawAmountMatches[0];
       }
     }
 
@@ -658,8 +667,11 @@ export async function parsePdfStatementLocally(
       type = 'expense';
     } else if (isIncomeKeyword || (chosen.isCredit && !isPaymentKeyword)) {
       type = 'income';
-    } else if (layout.hasRunningBalanceTable && !chosen.isNegative) {
-      // On running-balance checking/savings statements where debits are signed negative (-600.00), unsigned entries are credits
+    } else if (
+      layout.hasRunningBalanceTable &&
+      !chosen.isNegative &&
+      rawAmountMatches.some(a => a.isNegative)
+    ) {
       type = 'income';
     }
 
@@ -682,9 +694,44 @@ export async function parsePdfStatementLocally(
   // support statements with dates anywhere in the row (e.g. Desc | Date | Amount)
   // OR neobank statements with standalone date-subheader lines grouping transactions below them.
   if (transactions.length === 0) {
-    let activeGroupDate: string | null = null;
+    // Merge wrapped lines where a line has a date anywhere (with text) and the next line(s) carry the amount
+    const pass2Rows: string[] = [];
     for (let i = 0; i < rows.length; i++) {
-      const rawLine = rows[i].text;
+      const curText = rows[i].text;
+      if (SKIP_SUMMARY_PATTERNS.some(p => p.test(curText))) continue;
+
+      anywhereDateRegex.lastIndex = 0;
+      const hasAnyDate = anywhereDateRegex.test(curText);
+      const hasAnyAmt = new RegExp(decimalAmountPattern.source, 'i').test(curText);
+      const textWithoutDates = curText.replace(anywhereDateRegex, ' ').trim();
+      const isPureDateSubheader = /^(?:fecha|date|d[ií]a)?[:\s\-–•|]*$/i.test(textWithoutDates);
+
+      if (hasAnyDate && !hasAnyAmt && !isPureDateSubheader) {
+        let merged = curText;
+        let j = i + 1;
+        while (j < rows.length && j <= i + 2) {
+          const nextText = rows[j].text;
+          anywhereDateRegex.lastIndex = 0;
+          if (anywhereDateRegex.test(nextText) || SKIP_SUMMARY_PATTERNS.some(p => p.test(nextText))) break;
+          merged = `${merged} ${nextText}`.replace(/\s+/g, ' ').trim();
+          if (new RegExp(decimalAmountPattern.source, 'i').test(nextText)) {
+            j++;
+            break;
+          }
+          j++;
+        }
+        if (j > i + 1) {
+          pass2Rows.push(merged);
+          i = j - 1;
+          continue;
+        }
+      }
+      pass2Rows.push(curText);
+    }
+
+    let activeGroupDate: string | null = null;
+    for (let i = 0; i < pass2Rows.length; i++) {
+      const rawLine = pass2Rows[i];
       if (SKIP_SUMMARY_PATTERNS.some(p => p.test(rawLine))) continue;
 
       let parsedDate: string | null = null;
@@ -707,7 +754,6 @@ export async function parsePdfStatementLocally(
 
       if (dateHits.length > 0) {
         parsedDate = dateHits[0].parsed;
-        // Remove up to 2 detected date tokens from line to isolate description & amounts
         let stripped = rawLine;
         for (const hit of dateHits.slice(0, 2).reverse()) {
           stripped = `${stripped.slice(0, hit.index)} ${stripped.slice(hit.index + hit.length)}`;
@@ -715,8 +761,14 @@ export async function parsePdfStatementLocally(
         lineWithoutDate = stripped.replace(/\s+/g, ' ').trim();
       }
 
-      // Check for decimal amounts on this line
-      const amounts: Array<{ full: string; index: number; value: number; isNegative: boolean; isCredit: boolean }> = [];
+      const amounts: Array<{
+        full: string;
+        index: number;
+        currencyHint: string;
+        value: number;
+        isNegative: boolean;
+        isCredit: boolean;
+      }> = [];
       decimalAmountPattern.lastIndex = 0;
       let am: RegExpExecArray | null;
       while ((am = decimalAmountPattern.exec(lineWithoutDate)) !== null) {
@@ -729,14 +781,19 @@ export async function parsePdfStatementLocally(
         amounts.push({
           full,
           index: am.index,
+          currencyHint: (am[1] || '').toUpperCase(),
           value: val,
           isNegative: trailingMinus || full.includes('-') || (full.includes('(') && full.includes(')')),
           isCredit: suffix === 'CR' || full.trim().startsWith('+')
         });
       }
 
-      // If line has a valid date and no amounts and short text, treat as a date group subheader
-      if (parsedDate && amounts.length === 0 && lineWithoutDate.length <= 24) {
+      // Only treat as a standalone date subheader if there are no amounts and virtually no non-date label text
+      if (
+        parsedDate &&
+        amounts.length === 0 &&
+        /^(?:fecha|date|d[ií]a)?[:\s\-–•|]*$/i.test(lineWithoutDate)
+      ) {
         activeGroupDate = parsedDate;
         continue;
       }
@@ -744,13 +801,40 @@ export async function parsePdfStatementLocally(
       const effectiveDate = parsedDate || activeGroupDate;
       if (!effectiveDate || amounts.length === 0) continue;
 
-      const chosen = amounts.length >= 2 && layout.hasRunningBalanceTable ? amounts[amounts.length - 2] : amounts[0];
-      let titlePart = lineWithoutDate.replace(amountTokenRegex, ' ');
+      let chosen = amounts[0];
+      if (amounts.length >= 2) {
+        const normCur = (hint: string) =>
+          hint.includes('RD') || hint.includes('DOP')
+            ? 'DOP'
+            : hint.includes('US')
+            ? 'USD'
+            : hint.includes('EUR') || hint.includes('€')
+            ? 'EUR'
+            : '';
+        const distinctCurrencies = new Set(amounts.map(a => normCur(a.currencyHint)).filter(Boolean));
+        const prefUpper = preferredCurrency.toUpperCase();
+
+        if (layout.hasRunningBalanceTable) {
+          chosen = amounts[amounts.length - 2];
+        } else if (distinctCurrencies.size >= 2) {
+          chosen = amounts.find(a => normCur(a.currencyHint) === prefUpper) || amounts[0];
+        } else {
+          chosen = amounts.find(a => Boolean(a.currencyHint)) || amounts[0];
+        }
+      }
+
+      let titlePart =
+        amounts[0].index > 3
+          ? lineWithoutDate.slice(0, amounts[0].index)
+          : lineWithoutDate.replace(amountTokenRegex, ' ');
+
       titlePart = stripLeadingRefTokens(titlePart)
         .replace(/^\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:AM|PM))?\b\s*/i, '')
-        .replace(/\b(?:RD\$|US\$|DOP|USD)\s*\.00\b/gi, '')
-        .replace(/\b(?:RD\$|US\$|DOP|USD)\b/gi, '')
-        .replace(/^\s*[-–|•]+\s*/, '')
+        .replace(/\b(?:RD\$|US\$|DOP|USD|EUR)\s*\.00\b/gi, '')
+        .replace(/\b(?:RD\$|US\$|DOP|USD|EUR)\b/gi, '')
+        .replace(/\s+\.00\b/g, '')
+        .replace(/^\s*[-–|•:]+\s*/, '')
+        .replace(/\s*[-–|•:]+\s*$/, '')
         .replace(/\s+/g, ' ')
         .trim();
 

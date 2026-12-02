@@ -826,14 +826,17 @@ export function calculateCardInstallmentsSummary(installments?: CardInstallment[
  */
 export function findFuzzyPendingMatch(
   pendingTxs: any[],
-  incoming: { budgetId?: string; amount: number; date: string; currency?: string }
+  incoming: { budgetId?: string; amount: number; date: string; currency?: string; type?: 'income' | 'expense' },
+  excludedIds?: Set<string>
 ): any | undefined {
   const incomingDate = new Date(incoming.date || Date.now()).getTime();
   const incomingAmt = Math.abs(incoming.amount);
 
   return pendingTxs.find(pt => {
-    if ((pt.status || 'pending') !== 'pending') return false;
+    if (excludedIds && excludedIds.has(pt.id)) return false;
+    if (pt.status !== 'pending') return false;
     if (incoming.budgetId && pt.budgetId && incoming.budgetId !== pt.budgetId) return false;
+    if (incoming.type && pt.type && pt.type !== incoming.type) return false;
 
     const ptAmt = Math.abs(pt.amount);
     const amountDiff = Math.abs(ptAmt - incomingAmt);

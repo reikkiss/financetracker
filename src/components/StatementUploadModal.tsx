@@ -89,11 +89,17 @@ function getAccountTypeLabel(accountType?: Budget['accountType']): string {
   return '(Budget)';
 }
 
-function makeTxDedupKey(title: string, amount: number, date: string): string {
+function makeTxDedupKey(title: string, amount: number, date: string, type?: string): string {
   const normTitle = (title || '').trim().toLowerCase().replace(/\s+/g, ' ');
   const normAmount = Math.abs(Number(amount) || 0).toFixed(2);
   const normDate = (date || '').trim().slice(0, 10);
-  return `${normTitle}|${normAmount}|${normDate}`;
+  const normType = type === 'income' ? 'income' : 'expense';
+  return `${normTitle}|${normAmount}|${normDate}|${normType}`;
+}
+
+function isTxInSameAccount(et: ExistingTransactionSummary, accountId: string): boolean {
+  if (!accountId || !et.budgetId) return true;
+  return et.budgetId === accountId || et.transferToBudgetId === accountId;
 }
 
 function daysBetweenIso(d1: string, d2: string): number {
@@ -103,26 +109,49 @@ function daysBetweenIso(d1: string, d2: string): number {
   return Math.abs(t1 - t2) / (1000 * 60 * 60 * 24);
 }
 
-function findMatchingTransferInDb(
+const TRANSFER_OR_PAYMENT_RE =
+  /\b(?:pago|abono|transf(?:erencia)?|traspaso|ach|lbtr|wire|payment|dep[oó]sito|deposit|cr[eé]dito|credit|cuota)\b/i;
+
+function consumeMatchingTransferInDb(
   existingTransactions: ExistingTransactionSummary[],
   accountId: string,
-  amount: number,
-  date: string
+  draft: { title: string; amount: number; date: string; type: 'income' | 'expense'; isLoanPayment?: boolean; isTransfer?: boolean },
+  usedIds: Set<string>
 ): boolean {
-  if (!accountId || amount <= 0) return false;
+  if (!accountId || draft.amount <= 0) return false;
 
-  return existingTransactions.some(et => {
-    const closeAmt = Math.abs(Math.abs(Number(et.amount) || 0) - amount) <= Math.max(0.05, amount * 0.005);
-    if (!closeAmt || daysBetweenIso(et.date, date) > 3) return false;
+  const looksLikeTransferOrPayment =
+    Boolean(draft.isLoanPayment) ||
+    Boolean(draft.isTransfer) ||
+    TRANSFER_OR_PAYMENT_RE.test(draft.title || '');
 
-    if (Boolean(et.isTransfer) && (et.budgetId === accountId || et.transferToBudgetId === accountId)) {
-      return true;
+  const match = existingTransactions.find((et, idx) => {
+    const key = et.id || `__idx_${idx}`;
+    if (usedIds.has(key)) return false;
+
+    const closeAmt =
+      Math.abs(Math.abs(Number(et.amount) || 0) - draft.amount) <= Math.max(0.05, draft.amount * 0.005);
+    if (!closeAmt || daysBetweenIso(et.date, draft.date) > 3) return false;
+
+    if (Boolean(et.isTransfer)) {
+      if (et.transferToBudgetId === accountId) {
+        return draft.type === 'income' || looksLikeTransferOrPayment;
+      }
+      if (et.budgetId === accountId) {
+        return draft.type === 'expense' || looksLikeTransferOrPayment;
+      }
+      return false;
     }
     if (Boolean(et.isLoanPayment) && et.budgetId === accountId) {
-      return true;
+      return (et.type ? draft.type === et.type : true) && (Boolean(draft.isLoanPayment) || looksLikeTransferOrPayment);
     }
     return false;
   });
+
+  if (!match) return false;
+  const matchIdx = existingTransactions.indexOf(match);
+  usedIds.add(match.id || `__idx_${matchIdx}`);
+  return true;
 }
 
 function parseCsvLine(line: string, delimiter: string): string[] {
@@ -195,7 +224,16 @@ function parseCsvTransactionsLocally(text: string, fallbackCategories: string[])
     if (cols.length < 2) continue;
 
     const cleanNum = (val: string) => {
-      const n = parseFloat((val || '').replace(/[^0-9.-]/g, ''));
+      let cleaned = (val || '').trim().replace(/[^0-9.,-]/g, '');
+      if (!cleaned) return 0;
+      const lastComma = cleaned.lastIndexOf(',');
+      const lastDot = cleaned.lastIndexOf('.');
+      if (lastComma > lastDot && lastComma >= cleaned.length - 3) {
+        cleaned = cleaned.replace(/\./g, '').replace(',', '.');
+      } else {
+        cleaned = cleaned.replace(/,/g, '');
+      }
+      const n = parseFloat(cleaned);
       return isNaN(n) ? 0 : n;
     };
 
@@ -499,15 +537,18 @@ export default function StatementUploadModal({
       const activeBudgetId = latestBudgetIdRef.current;
       const existingCounts = new Map<string, number>();
       existingTransactions.forEach(et => {
-        const k = makeTxDedupKey(et.title, et.amount, et.date);
+        if (!isTxInSameAccount(et, activeBudgetId)) return;
+        const k = makeTxDedupKey(et.title, et.amount, et.date, et.type);
         existingCounts.set(k, (existingCounts.get(k) || 0) + 1);
       });
+      const usedTransferIds = new Set<string>();
 
       const extracted: ImportedTransactionDraft[] = (data.transactions || []).map((t: any, idx: number) => {
         const title = t.title || 'Transaction';
         const amount = Number(t.amount) || 0;
         const date = t.date || new Date().toISOString().split('T')[0];
-        const key = makeTxDedupKey(title, amount, date);
+        const rowType: 'income' | 'expense' = t.type === 'income' ? 'income' : 'expense';
+        const key = makeTxDedupKey(title, amount, date, rowType);
         const remaining = existingCounts.get(key) || 0;
         const isExactDup = remaining > 0;
         if (isExactDup) {
@@ -515,11 +556,17 @@ export default function StatementUploadModal({
         }
         const isMatchedTransfer =
           !isExactDup &&
-          findMatchingTransferInDb(
+          consumeMatchingTransferInDb(
             existingTransactions,
             activeBudgetId,
-            amount,
-            date
+            {
+              title,
+              amount,
+              date,
+              type: rowType,
+              isLoanPayment: Boolean(t.isLoanPayment)
+            },
+            usedTransferIds
           );
         const isDuplicate = isExactDup || isMatchedTransfer;
         return {
@@ -529,7 +576,7 @@ export default function StatementUploadModal({
           isMatchedTransfer,
           title,
           amount,
-          type: t.type === 'income' ? 'income' : 'expense',
+          type: rowType,
           category: t.category || 'Other',
           date,
           notes: t.notes || '',
@@ -593,17 +640,31 @@ export default function StatementUploadModal({
     setDrafts(prev => {
       const existingCounts = new Map<string, number>();
       existingTransactions.forEach(et => {
-        const k = makeTxDedupKey(et.title, et.amount, et.date);
+        if (!isTxInSameAccount(et, budgetId)) return;
+        const k = makeTxDedupKey(et.title, et.amount, et.date, et.type);
         existingCounts.set(k, (existingCounts.get(k) || 0) + 1);
       });
+      const usedTransferIds = new Set<string>();
       return prev.map(d => {
-        const k = makeTxDedupKey(d.title, d.amount, d.date);
+        const k = makeTxDedupKey(d.title, d.amount, d.date, d.type);
         const rem = existingCounts.get(k) || 0;
         const isExactDup = rem > 0;
         if (isExactDup) existingCounts.set(k, rem - 1);
         const isMatchedTransfer =
           !isExactDup &&
-          findMatchingTransferInDb(existingTransactions, budgetId, d.amount, d.date);
+          consumeMatchingTransferInDb(
+            existingTransactions,
+            budgetId,
+            {
+              title: d.title,
+              amount: d.amount,
+              date: d.date,
+              type: d.type,
+              isLoanPayment: d.isLoanPayment,
+              isTransfer: d.isTransfer
+            },
+            usedTransferIds
+          );
         const nextDup = isExactDup || isMatchedTransfer;
         return {
           ...d,
