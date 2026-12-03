@@ -3,7 +3,7 @@ import {
   X,
   ArrowRightLeft,
   Link2,
-  Sparkles,
+  GitCompareArrows,
   CheckSquare,
   Square,
   CheckCircle2,
@@ -137,14 +137,14 @@ export default function AutoLinkTransfersModal({
   };
 
   return (
-    <div className="fixed inset-0 bg-black/45 dark:bg-black/75 backdrop-blur-md flex items-center justify-center z-50 p-4">
-      <div className="bg-white dark:bg-[#1C1C1E] border border-black/[0.06] dark:border-white/10 rounded-3xl p-6 w-full max-w-3xl shadow-2xl max-h-[90vh] flex flex-col space-y-4 text-[#1D1D1F] dark:text-[#F5F5F7]">
+    <div className="fixed inset-0 bg-black/50 dark:bg-black/80 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+      <div className="bg-white dark:bg-[#17171A] border border-black/[0.08] dark:border-white/[0.1] rounded-[24px] p-6 w-full max-w-3xl shadow-2xl max-h-[90vh] flex flex-col space-y-4 text-[#0E0E11] dark:text-[#F4F4F6]">
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 border-b border-black/[0.06] dark:border-white/10 pb-3 shrink-0">
+        <div className="flex items-start justify-between gap-3 border-b border-black/[0.06] dark:border-white/[0.08] pb-3 shrink-0">
           <div>
-            <h3 className="text-lg font-bold tracking-tight text-[#1D1D1F] dark:text-white flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-[#0071E3]" />
-              Auto-Match & Attach Similar Transfers
+            <h3 className="text-lg font-semibold tracking-tight text-[#0E0E11] dark:text-white flex items-center gap-2">
+              <GitCompareArrows className="w-4 h-4 text-[#0E0E11] dark:text-[#B9CEE8]" />
+              Auto-Match &amp; Attach Similar Transfers
             </h3>
             <p className="text-[11px] text-[#86868B] mt-0.5">
               Finds matching transfer or payment entries across your banks, cards, and loans so you can attach and merge duplicates into single clean transfers.

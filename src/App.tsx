@@ -1,17 +1,14 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   Plus,
-  Sparkles,
-  Receipt,
-  PieChart,
-  LayoutDashboard,
-  BarChart2,
-  Settings,
+  BarChart3,
+  KeyRound,
   Upload,
   ArrowRightLeft,
   Calendar,
   Sun,
-  Moon
+  Moon,
+  ChevronDown
 } from 'lucide-react';
 
 import { initializeApp } from 'firebase/app';
@@ -47,7 +44,10 @@ import {
   isDebtPaymentTransfer,
   isPureInternalTransfer,
   isRealExpenseTransaction,
-  getTransactionExpenseCategory
+  getTransactionExpenseCategory,
+  calculateLiquidAccountLedgerSummary,
+  calculateCreditCardCycleSummary,
+  doesTransactionBelongToAccountDirect
 } from './utils/financeMath';
 import TransactionsPage from './components/TransactionsPage';
 import SettingsPage from './components/SettingsPage';
@@ -183,7 +183,7 @@ const CURRENCIES: Record<string, string> = {
   DOP: 'RD$'
 };
 
-const COLORS = ['#34C759', '#0071E3', '#FF9F0A', '#FF2D55', '#AF52DE', '#5AC8FA', '#FF3B30', '#5856D6'];
+const COLORS = ['#B9CEE8', '#ECC7EC', '#34C759', '#F59E0B', '#60A5FA', '#A78BFA', '#F87171', '#94A3B8'];
 
 export default function App() {
   const [firebaseUser, setFirebaseUser] = useState<any>(null);
@@ -231,7 +231,7 @@ export default function App() {
 
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     const saved = localStorage.getItem('app_theme');
-    return saved === 'dark' ? 'dark' : 'light';
+    return saved === 'light' ? 'light' : 'dark';
   });
 
   useEffect(() => {
@@ -349,7 +349,7 @@ export default function App() {
         );
       } else if (err.code !== 'auth/cancelled-popup-request' && err.code !== 'auth/popup-closed-by-user') {
         console.error('Sign-in error:', err);
-        setAuthError(err.message || 'Failed to sign in with Google.');
+        setAuthError(err.message || 'Failed to sign in. Please try again.');
       }
     } finally {
       setIsLoggingIn(false);
@@ -578,8 +578,13 @@ export default function App() {
       return { enrichedTx, nextBudgets: working, touchedIds: Array.from(touchedIds) };
     }
 
-    if (!tx.budgetId) return { enrichedTx, nextBudgets: budgetList, touchedIds: [] };
-    const b = working.find(item => item.id === tx.budgetId);
+    const b = tx.budgetId
+      ? working.find(item => item.id === tx.budgetId)
+      : working.find(
+          item =>
+            (isLiquid(item) || isCreditCard(item) || isLoan(item)) &&
+            doesTransactionBelongToAccountDirect(tx, item)
+        );
     if (!b) return { enrichedTx, nextBudgets: budgetList, touchedIds: [] };
 
     if (isLiquid(b)) {
@@ -658,8 +663,13 @@ export default function App() {
       return { nextBudgets: working, touchedIds: Array.from(touchedIds) };
     }
 
-    if (!tx.budgetId) return { nextBudgets: budgetList, touchedIds: [] };
-    const b = working.find(item => item.id === tx.budgetId);
+    const b = tx.budgetId
+      ? working.find(item => item.id === tx.budgetId)
+      : working.find(
+          item =>
+            (isLiquid(item) || isCreditCard(item) || isLoan(item)) &&
+            doesTransactionBelongToAccountDirect(tx, item)
+        );
     if (!b) return { nextBudgets: budgetList, touchedIds: [] };
 
     if (isLiquid(b)) {
@@ -1605,25 +1615,9 @@ export default function App() {
   const handleRecalculateLiquidBalance = async (budgetId: string) => {
     const target = budgetsRef.current.find(b => b.id === budgetId);
     if (!target || (target.accountType !== 'bank_account' && target.accountType !== 'debit_account')) return;
-    const catName = (target.name || target.category || '').trim().toLowerCase();
 
-    let net = 0;
-    transactionsRef.current.forEach(t => {
-      if (t.emailOutcome === 'declined') return;
-      const amt = Math.abs(Number(t.amount) || 0);
-      if (t.isTransfer) {
-        if (t.budgetId === target.id) net -= amt;
-        if (t.transferToBudgetId === target.id) net += amt;
-      } else {
-        const belongs =
-          t.budgetId === target.id ||
-          (!t.budgetId && (t.category || '').trim().toLowerCase() === catName);
-        if (!belongs) return;
-        net += t.type === 'income' ? amt : -amt;
-      }
-    });
-
-    const computedBalance = Number(net.toFixed(2));
+    const liqSum = calculateLiquidAccountLedgerSummary(target, transactionsRef.current);
+    const computedBalance = liqSum.expectedBalance;
     try {
       await updateDoc(doc(db, 'budgets', target.id), { accountBalance: computedBalance });
       setBudgets(prev => prev.map(b => (b.id === target.id ? { ...b, accountBalance: computedBalance } : b)));
@@ -1640,31 +1634,122 @@ export default function App() {
       return;
     }
     if (target.accountType === 'credit_card') {
-      const catName = (target.name || target.category || '').trim().toLowerCase();
-      let charges = 0;
-      let payments = 0;
-      transactionsRef.current.forEach(t => {
-        if (t.emailOutcome === 'declined') return;
-        const amt = Math.abs(Number(t.amount) || 0);
-        if (t.isTransfer) {
-          if (t.budgetId === target.id) charges += amt;
-          if (t.transferToBudgetId === target.id) payments += amt;
-        } else {
-          const belongs =
-            t.budgetId === target.id ||
-            (!t.budgetId && (t.category || '').trim().toLowerCase() === catName);
-          if (!belongs) return;
-          if (t.isLoanPayment || t.type === 'income') {
-            payments += amt;
-          } else {
-            charges += amt;
-          }
-        }
-      });
-      const computedUsed = Math.max(0, Number((charges - payments).toFixed(2)));
+      const ccSum = calculateCreditCardCycleSummary(target, null, transactionsRef.current);
+      const computedUsed = ccSum.allTimeLedgerNetDebt;
       try {
         await updateDoc(doc(db, 'budgets', target.id), { actualUsedAmount: computedUsed });
         setBudgets(prev => prev.map(b => (b.id === target.id ? { ...b, actualUsedAmount: computedUsed } : b)));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `budgets/${target.id}`);
+      }
+    }
+  };
+
+  const handleLockOpeningBalanceFromDrift = async (budgetId: string) => {
+    const target = budgetsRef.current.find(b => b.id === budgetId);
+    if (!target) return;
+    if (target.accountType === 'bank_account' || target.accountType === 'debit_account') {
+      const liqSum = calculateLiquidAccountLedgerSummary(target, transactionsRef.current);
+      const nextOpening = Number(((Number(target.accountBalance) || 0) - liqSum.allTimeLedgerNet).toFixed(2));
+      try {
+        await updateDoc(doc(db, 'budgets', target.id), { openingBalance: nextOpening });
+        setBudgets(prev => prev.map(b => (b.id === target.id ? { ...b, openingBalance: nextOpening } : b)));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `budgets/${target.id}`);
+      }
+      return;
+    }
+    if (target.accountType === 'credit_card') {
+      const ccSum = calculateCreditCardCycleSummary(target, null, transactionsRef.current);
+      const nextOpening = Math.max(
+        0,
+        Number(((Number(target.actualUsedAmount) || 0) - (ccSum.allTimeCharges - ccSum.allTimePayments)).toFixed(2))
+      );
+      try {
+        await updateDoc(doc(db, 'budgets', target.id), { openingBalance: nextOpening });
+        setBudgets(prev => prev.map(b => (b.id === target.id ? { ...b, openingBalance: nextOpening } : b)));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `budgets/${target.id}`);
+      }
+    }
+  };
+
+  const handleReconcileAccountRealBalance = async (
+    budgetId: string,
+    params: {
+      newBalance?: number;
+      newOpeningBalance?: number;
+      mode: 'adjust_opening_from_balance' | 'apply_opening_and_recalc_balance';
+    }
+  ) => {
+    const target = budgetsRef.current.find(b => b.id === budgetId);
+    if (!target) return;
+
+    if (target.accountType === 'bank_account' || target.accountType === 'debit_account') {
+      const liqSum = calculateLiquidAccountLedgerSummary(target, transactionsRef.current);
+      let nextBal = Number(target.accountBalance) || 0;
+      let nextOpening = Number(target.openingBalance) || 0;
+
+      if (params.mode === 'adjust_opening_from_balance' && params.newBalance !== undefined && !isNaN(params.newBalance)) {
+        nextBal = Number(params.newBalance.toFixed(2));
+        nextOpening = Number((nextBal - liqSum.allTimeLedgerNet).toFixed(2));
+      } else if (
+        params.mode === 'apply_opening_and_recalc_balance' &&
+        params.newOpeningBalance !== undefined &&
+        !isNaN(params.newOpeningBalance)
+      ) {
+        nextOpening = Number(params.newOpeningBalance.toFixed(2));
+        nextBal = Number((nextOpening + liqSum.allTimeLedgerNet).toFixed(2));
+      } else {
+        return;
+      }
+
+      try {
+        await updateDoc(doc(db, 'budgets', target.id), {
+          accountBalance: nextBal,
+          openingBalance: nextOpening
+        });
+        setBudgets(prev =>
+          prev.map(b =>
+            b.id === target.id ? { ...b, accountBalance: nextBal, openingBalance: nextOpening } : b
+          )
+        );
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `budgets/${target.id}`);
+      }
+      return;
+    }
+
+    if (target.accountType === 'credit_card') {
+      const ccSum = calculateCreditCardCycleSummary(target, null, transactionsRef.current);
+      const ledgerNetDiff = Number((ccSum.allTimeCharges - ccSum.allTimePayments).toFixed(2));
+      let nextUsed = Number(target.actualUsedAmount) || 0;
+      let nextOpening = Number(target.openingBalance) || 0;
+
+      if (params.mode === 'adjust_opening_from_balance' && params.newBalance !== undefined && !isNaN(params.newBalance)) {
+        nextUsed = Math.max(0, Number(params.newBalance.toFixed(2)));
+        nextOpening = Math.max(0, Number((nextUsed - ledgerNetDiff).toFixed(2)));
+      } else if (
+        params.mode === 'apply_opening_and_recalc_balance' &&
+        params.newOpeningBalance !== undefined &&
+        !isNaN(params.newOpeningBalance)
+      ) {
+        nextOpening = Math.max(0, Number(params.newOpeningBalance.toFixed(2)));
+        nextUsed = Math.max(0, Number((nextOpening + ledgerNetDiff).toFixed(2)));
+      } else {
+        return;
+      }
+
+      try {
+        await updateDoc(doc(db, 'budgets', target.id), {
+          actualUsedAmount: nextUsed,
+          openingBalance: nextOpening
+        });
+        setBudgets(prev =>
+          prev.map(b =>
+            b.id === target.id ? { ...b, actualUsedAmount: nextUsed, openingBalance: nextOpening } : b
+          )
+        );
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `budgets/${target.id}`);
       }
@@ -1933,10 +2018,10 @@ export default function App() {
 
   if (authLoading) {
     return (
-      <div className="flex h-screen bg-[#F5F5F7] dark:bg-[#000000] text-[#1D1D1F] dark:text-[#F5F5F7] items-center justify-center antialiased">
+      <div className="flex h-screen bg-[#F3F4F6] dark:bg-[#0B0B0D] text-[#0E0E11] dark:text-[#F4F4F6] items-center justify-center antialiased">
         <div className="flex flex-col items-center gap-3">
-          <div className="w-8 h-8 border-[3px] border-[#0071E3] border-t-transparent rounded-full animate-spin" />
-          <span className="text-xs text-[#86868B] font-medium">Loading Wallet & Ledger...</span>
+          <div className="w-8 h-8 border-[3px] border-[#B9CEE8] border-t-transparent rounded-full animate-spin" />
+          <span className="text-xs text-[#6B7280] dark:text-[#8C8E96] font-medium">Loading ledger...</span>
         </div>
       </div>
     );
@@ -1944,26 +2029,31 @@ export default function App() {
 
   if (!firebaseUser) {
     return (
-      <div className="flex h-screen bg-[#F5F5F7] dark:bg-[#000000] text-[#1D1D1F] dark:text-[#F5F5F7] antialiased items-center justify-center p-6 relative overflow-hidden">
-        <div className="absolute -top-40 -right-40 w-[520px] h-[520px] bg-[#0071E3]/10 dark:bg-[#0071E3]/15 rounded-full blur-3xl pointer-events-none" />
-        <div className="absolute -bottom-40 -left-40 w-[480px] h-[480px] bg-[#34C759]/10 rounded-full blur-3xl pointer-events-none" />
-
-        <div className="max-w-md w-full bg-white dark:bg-[#1C1C1E] border border-black/[0.04] dark:border-white/10 rounded-3xl p-8 shadow-[0_4px_24px_rgba(0,0,0,0.06)] dark:shadow-2xl relative z-10 text-center space-y-6">
-          <div className="w-16 h-16 bg-gradient-to-tr from-[#0071E3] to-[#5AC8FA] rounded-2xl mx-auto flex items-center justify-center shadow-lg text-3xl">
-            💳
+      <div className="flex min-h-screen bg-[#F3F4F6] dark:bg-[#0B0B0D] text-[#0E0E11] dark:text-[#F4F4F6] antialiased items-center justify-center p-6">
+        <div className="max-w-md w-full bg-white dark:bg-[#17171A] border border-black/[0.08] dark:border-white/[0.08] rounded-[24px] p-8 sm:p-10 text-center space-y-6">
+          {/* Clean geometric architectural emblem (no AI / Google icons) */}
+          <div className="mx-auto flex items-center justify-center">
+            <svg width="56" height="40" viewBox="0 0 56 40" fill="none" aria-hidden="true">
+              <circle cx="20" cy="20" r="15" stroke="currentColor" strokeOpacity="0.45" strokeWidth="1.75" />
+              <circle cx="35" cy="20" r="15" fill="#B9CEE8" />
+              <circle cx="35" cy="20" r="5" fill="#0E0E11" />
+            </svg>
           </div>
-          <div className="space-y-1.5">
-            <span className="text-[11px] uppercase tracking-[0.06em] font-semibold text-[#86868B] block">
-              PERSONAL FINANCE & WALLET
+
+          <div className="space-y-2">
+            <span className="text-[11px] uppercase tracking-[0.12em] font-semibold text-[#6B7280] dark:text-[#8C8E96] block">
+              Personal Finance Workspace
             </span>
-            <h1 className="text-3xl font-bold tracking-[-0.03em] text-[#1D1D1F] dark:text-white">Finance Tracker</h1>
-            <p className="text-xs text-[#86868B] leading-relaxed">
-              Private multi-account ledger, credit cycle tracking, and statement reconciliation.
+            <h1 className="text-3xl font-semibold tracking-[-0.03em] text-[#0E0E11] dark:text-white">
+              Balance &amp; Ledger
+            </h1>
+            <p className="text-xs text-[#6B7280] dark:text-[#8C8E96] leading-relaxed max-w-xs mx-auto">
+              Private multi-account ledger, credit cycle tracking, cashflow breakdown, and statement reconciliation.
             </p>
           </div>
 
           {authError && (
-            <div className="bg-[#FF3B30]/10 border border-[#FF3B30]/25 text-[#D70015] dark:text-rose-300 rounded-2xl p-3.5 text-[11px] text-left leading-relaxed">
+            <div className="bg-rose-500/10 border border-rose-500/25 text-rose-600 dark:text-rose-300 rounded-2xl p-3.5 text-[11px] text-left leading-relaxed">
               {authError}
             </div>
           )}
@@ -1971,265 +2061,227 @@ export default function App() {
           <button
             onClick={handleGoogleSignIn}
             disabled={isLoggingIn}
-            className="w-full bg-[#1D1D1F] hover:bg-black dark:bg-white dark:hover:bg-zinc-200 disabled:opacity-50 text-white dark:text-black font-semibold py-3 rounded-full text-xs transition shadow-md flex items-center justify-center gap-2 active:scale-[0.98]"
+            className="w-full bg-[#0E0E11] hover:bg-black dark:bg-[#B9CEE8] dark:hover:bg-[#CADCF2] disabled:opacity-50 text-white dark:text-[#0E0E11] font-semibold py-3 rounded-full text-xs transition flex items-center justify-center gap-2 bento-press cursor-pointer"
           >
             {isLoggingIn ? (
               <div className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
             ) : (
-              <svg className="w-4 h-4" viewBox="0 0 24 24">
-                <path fill="currentColor" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
-                <path fill="currentColor" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
-                <path fill="currentColor" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"/>
-                <path fill="currentColor" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"/>
-              </svg>
+              <KeyRound className="w-4 h-4" />
             )}
-            {isLoggingIn ? 'Signing in...' : 'Sign in with Google'}
+            <span>{isLoggingIn ? 'Signing in...' : 'Sign in to Workspace'}</span>
           </button>
         </div>
       </div>
     );
   }
 
-  return (
-    <div className="flex h-screen bg-[#F5F5F7] dark:bg-[#000000] text-[#1D1D1F] dark:text-[#F5F5F7] antialiased overflow-hidden select-none">
+  const navItems: Array<{ id: 'dashboard' | 'stats' | 'budgets' | 'transactions' | 'settings'; label: string }> = [
+    { id: 'dashboard', label: 'Overview' },
+    { id: 'stats', label: 'Monthly Stats' },
+    { id: 'budgets', label: 'Accounts' },
+    { id: 'transactions', label: 'Transactions' },
+    { id: 'settings', label: 'Settings' }
+  ];
 
-      {/* SIDEBAR / LEFT PANEL */}
-      <aside className="hidden md:flex w-72 bg-white/90 dark:bg-[#141416] border-r border-black/[0.06] dark:border-white/[0.08] flex-col p-4 z-10 overflow-y-auto shrink-0">
-        <div
-          className="flex items-center justify-between pb-4 mb-4 border-b border-black/[0.06] dark:border-white/[0.08] cursor-pointer group"
-          onClick={() => setActiveTab('settings')}
-        >
-          <div className="flex items-center gap-2.5 truncate">
-            <span className="w-9 h-9 rounded-2xl bg-[#F2F2F7] dark:bg-[#2C2C2E] border border-black/[0.05] dark:border-white/10 flex items-center justify-center text-lg shrink-0">
-              {currentUserProfile?.avatar || '💳'}
-            </span>
-            <div className="truncate">
-              <span className="text-xs font-semibold text-[#1D1D1F] dark:text-white truncate block group-hover:text-[#0071E3] transition">
+  const openNewTransaction = (type: 'income' | 'expense') => {
+    setDefaultTxType(type);
+    setNewTxBudgetId('');
+    setNewTxIsLoanPayment(false);
+    setNewTxTitle('');
+    setNewTxCategory('');
+    setNewTxDate(new Date().toISOString().split('T')[0]);
+    setIsAddTxOpen(true);
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F3F4F6] dark:bg-[#0B0B0D] text-[#0E0E11] dark:text-[#F4F4F6] antialiased flex flex-col">
+      {/* SINGLE-LINE TOP NAVIGATION BAR */}
+      <header className="sticky top-0 z-30 bg-[#F3F4F6]/95 dark:bg-[#0B0B0D]/95 backdrop-blur-md border-b border-black/[0.07] dark:border-white/[0.08]">
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-8 h-16 flex items-center justify-between gap-4">
+          {/* Left: Geometric Dual-Ring Logo + Horizontal Text Nav */}
+          <div className="flex items-center gap-8 min-w-0">
+            <button
+              type="button"
+              onClick={() => setActiveTab('dashboard')}
+              className="flex items-center gap-2.5 shrink-0 group cursor-pointer"
+              title="Balance & Ledger Overview"
+            >
+              <svg width="34" height="24" viewBox="0 0 34 24" fill="none" aria-hidden="true">
+                <circle
+                  cx="11"
+                  cy="12"
+                  r="9.25"
+                  className="stroke-[#0E0E11]/45 dark:stroke-white/45"
+                  strokeWidth="1.5"
+                />
+                <circle cx="22" cy="12" r="9.5" fill="#B9CEE8" />
+                <circle cx="22" cy="12" r="3" fill="#0E0E11" />
+              </svg>
+              <span className="text-sm font-semibold tracking-[-0.02em] text-[#0E0E11] dark:text-white hidden sm:inline">
+                Balance
+              </span>
+            </button>
+
+            <nav className="hidden md:flex items-center gap-6">
+              {navItems.map(item => {
+                const isActive = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveTab(item.id)}
+                    className={`text-[13px] whitespace-nowrap transition cursor-pointer relative py-1 ${
+                      isActive
+                        ? 'text-[#0E0E11] dark:text-white font-semibold'
+                        : 'text-[#6B7280] dark:text-[#8C8E96] hover:text-[#0E0E11] dark:hover:text-white font-medium'
+                    }`}
+                  >
+                    {item.label}
+                    {isActive && (
+                      <span className="absolute left-0 right-0 -bottom-[19px] h-[2px] bg-[#0E0E11] dark:bg-[#B9CEE8] rounded-full" />
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
+
+          {/* Right: Month Scope, Theme Toggle, Profile */}
+          <div className="flex items-center gap-2.5 shrink-0">
+            <div className="flex items-center gap-1.5 bg-white dark:bg-[#17171A] border border-black/[0.08] dark:border-white/[0.1] rounded-full px-3 py-1.5 text-xs whitespace-nowrap">
+              <Calendar className="w-3.5 h-3.5 text-[#6B7280] dark:text-[#8C8E96] shrink-0" />
+              <select
+                value={globalSelectedMonth}
+                onChange={e => setGlobalSelectedMonth(e.target.value)}
+                aria-label="Filter Month"
+                className="bg-transparent text-[#0E0E11] dark:text-white focus:outline-none cursor-pointer font-medium tabular-nums text-xs"
+              >
+                <option value="All" className="bg-white dark:bg-[#17171A] text-[#0E0E11] dark:text-white">All Months</option>
+                {allMonthsList.map(m => (
+                  <option key={m.key} value={m.key} className="bg-white dark:bg-[#17171A] text-[#0E0E11] dark:text-white">
+                    {m.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setTheme(prev => (prev === 'light' ? 'dark' : 'light'))}
+              title={theme === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode'}
+              aria-label={theme === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode'}
+              className="w-8 h-8 rounded-full bg-white hover:bg-black/[0.04] dark:bg-[#17171A] dark:hover:bg-white/[0.08] border border-black/[0.08] dark:border-white/[0.1] flex items-center justify-center text-[#0E0E11] dark:text-white transition bento-press cursor-pointer shrink-0"
+            >
+              {theme === 'light' ? (
+                <Moon className="w-3.5 h-3.5 text-[#4B5563]" />
+              ) : (
+                <Sun className="w-3.5 h-3.5 text-[#B9CEE8]" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('settings')}
+              className="flex items-center gap-2 pl-1.5 pr-2.5 py-1 rounded-full hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition cursor-pointer"
+              title="Account Settings"
+            >
+              <span className="w-7 h-7 rounded-full bg-[#0E0E11] text-white dark:bg-white dark:text-[#0E0E11] flex items-center justify-center text-xs font-bold shrink-0">
+                {(currentUserProfile?.name || firebaseUser?.displayName || 'U').slice(0, 1).toUpperCase()}
+              </span>
+              <span className="text-xs font-medium text-[#0E0E11] dark:text-[#F4F4F6] hidden sm:inline max-w-[110px] truncate">
                 {currentUserProfile?.name || firebaseUser?.displayName || 'Account'}
               </span>
-              <span className="text-[10px] text-[#86868B] truncate block">Profile & Settings</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Navigation Pages */}
-        <div className="text-[11px] font-semibold text-[#86868B] uppercase tracking-[0.04em] mb-2 px-1">
-          Views & Pages
-        </div>
-        <div className="space-y-1 mb-5">
-          <button
-            onClick={() => setActiveTab('dashboard')}
-            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition ${
-              activeTab === 'dashboard'
-                ? 'bg-[#0071E3] text-white shadow-sm'
-                : 'text-[#6E6E73] dark:text-[#86868B] hover:bg-black/[0.04] dark:hover:bg-white/[0.06] hover:text-[#1D1D1F] dark:hover:text-white'
-            }`}
-          >
-            <LayoutDashboard className="w-4 h-4 shrink-0" /> Dashboard
-          </button>
-          <button
-            onClick={() => setActiveTab('stats')}
-            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition ${
-              activeTab === 'stats'
-                ? 'bg-[#0071E3] text-white shadow-sm'
-                : 'text-[#6E6E73] dark:text-[#86868B] hover:bg-black/[0.04] dark:hover:bg-white/[0.06] hover:text-[#1D1D1F] dark:hover:text-white'
-            }`}
-          >
-            <BarChart2 className="w-4 h-4 shrink-0" /> Monthly Stats
-          </button>
-          <button
-            onClick={() => setActiveTab('budgets')}
-            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition ${
-              activeTab === 'budgets'
-                ? 'bg-[#0071E3] text-white shadow-sm'
-                : 'text-[#6E6E73] dark:text-[#86868B] hover:bg-black/[0.04] dark:hover:bg-white/[0.06] hover:text-[#1D1D1F] dark:hover:text-white'
-            }`}
-          >
-            <PieChart className="w-4 h-4 shrink-0" /> Budgets & Accounts
-          </button>
-          <button
-            onClick={() => setActiveTab('transactions')}
-            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition ${
-              activeTab === 'transactions'
-                ? 'bg-[#0071E3] text-white shadow-sm'
-                : 'text-[#6E6E73] dark:text-[#86868B] hover:bg-black/[0.04] dark:hover:bg-white/[0.06] hover:text-[#1D1D1F] dark:hover:text-white'
-            }`}
-          >
-            <Receipt className="w-4 h-4 shrink-0" /> Transactions DB
-          </button>
-          <button
-            onClick={() => setActiveTab('settings')}
-            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition ${
-              activeTab === 'settings'
-                ? 'bg-[#0071E3] text-white shadow-sm'
-                : 'text-[#6E6E73] dark:text-[#86868B] hover:bg-black/[0.04] dark:hover:bg-white/[0.06] hover:text-[#1D1D1F] dark:hover:text-white'
-            }`}
-          >
-            <Settings className="w-4 h-4 shrink-0" /> Settings & Profile
-          </button>
-        </div>
-
-        <div className="text-[11px] font-semibold text-[#86868B] uppercase tracking-[0.04em] mb-2 px-1">
-          Quick Actions
-        </div>
-        <div className="space-y-1.5 mb-5">
-          <button
-            onClick={() => {
-              setDefaultTxType('expense');
-              setNewTxBudgetId('');
-              setNewTxIsLoanPayment(false);
-              setNewTxTitle('');
-              setNewTxCategory('');
-              setNewTxDate(new Date().toISOString().split('T')[0]);
-              setIsAddTxOpen(true);
-            }}
-            className="w-full flex items-center gap-2 bg-[#F5F5F7] hover:bg-[#E8E8ED] dark:bg-[#1C1C1E] dark:hover:bg-[#2C2C2E] text-[#1D1D1F] dark:text-zinc-200 dark:hover:text-white px-3 py-2 rounded-xl text-xs font-medium border border-black/[0.04] dark:border-white/[0.08] transition"
-          >
-            <Plus className="w-3.5 h-3.5 text-[#FF3B30]" /> New Expense
-          </button>
-          <button
-            onClick={() => {
-              setDefaultTxType('income');
-              setNewTxBudgetId('');
-              setNewTxIsLoanPayment(false);
-              setNewTxTitle('');
-              setNewTxCategory('');
-              setNewTxDate(new Date().toISOString().split('T')[0]);
-              setIsAddTxOpen(true);
-            }}
-            className="w-full flex items-center gap-2 bg-[#F5F5F7] hover:bg-[#E8E8ED] dark:bg-[#1C1C1E] dark:hover:bg-[#2C2C2E] text-[#1D1D1F] dark:text-zinc-200 dark:hover:text-white px-3 py-2 rounded-xl text-xs font-medium border border-black/[0.04] dark:border-white/[0.08] transition"
-          >
-            <Plus className="w-3.5 h-3.5 text-[#248A3D] dark:text-[#34C759]" /> New Income
-          </button>
-          {budgets.length >= 2 && (
-            <button
-              onClick={() => handleOpenTransfer()}
-              className="w-full flex items-center gap-2 bg-[#F5F5F7] hover:bg-[#E8E8ED] dark:bg-[#1C1C1E] dark:hover:bg-[#2C2C2E] text-[#0071E3] dark:text-[#5AC8FA] px-3 py-2 rounded-xl text-xs font-medium border border-black/[0.04] dark:border-white/[0.08] transition"
-            >
-              <ArrowRightLeft className="w-3.5 h-3.5" /> Transfer Money
+              <ChevronDown className="w-3 h-3 text-[#6B7280] dark:text-[#8C8E96] hidden sm:inline" />
             </button>
-          )}
-          <button
-            onClick={() => setIsUploadStatementOpen(true)}
-            className="w-full flex items-center gap-2 bg-[#F5F5F7] hover:bg-[#E8E8ED] dark:bg-[#1C1C1E] dark:hover:bg-[#2C2C2E] text-[#248A3D] dark:text-[#34C759] px-3 py-2 rounded-xl text-xs font-medium border border-black/[0.04] dark:border-white/[0.08] transition"
-          >
-            <Upload className="w-3.5 h-3.5" /> Upload Statement
-          </button>
-        </div>
-
-        {/* Persistent Month Summary Card */}
-        <div className="mt-auto">
-          <div className="bg-[#F5F5F7] dark:bg-[#1C1C1E] border border-black/[0.05] dark:border-white/10 rounded-2xl p-3.5 space-y-2.5 text-xs shadow-sm dark:shadow-lg">
-            <div className="font-semibold text-[#1D1D1F] dark:text-white flex items-center justify-between gap-2">
-              <span className="truncate">{selectedMonthName}</span>
-              <span
-                className={`w-2 h-2 rounded-full shrink-0 ${
-                  globalSelectedMonth === currentMonthKey
-                    ? 'bg-[#34C759]'
-                    : 'bg-[#0071E3]'
-                }`}
-              />
-            </div>
-            <div className="space-y-1.5 text-[#86868B] text-[11px]">
-              <div className="flex justify-between">
-                <span>Income</span>
-                <span className="text-[#248A3D] dark:text-[#34C759] font-semibold tabular-nums">
-                  {currencySymbol}{selectedMonthStats.income.toLocaleString('en-US', { minimumFractionDigits: 2 })}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span>Expense</span>
-                <span className="text-[#D70015] dark:text-[#FF3B30] font-semibold tabular-nums">
-                  {currencySymbol}{selectedMonthStats.expense.toLocaleString('en-US', { minimumFractionDigits: 2 })}
-                </span>
-              </div>
-              <div className="flex justify-between border-t border-black/[0.06] dark:border-white/10 pt-1.5">
-                <span>Cashflow</span>
-                <span className="text-[#1D1D1F] dark:text-white font-bold tabular-nums">
-                  {currencySymbol}{selectedMonthStats.cashflow.toLocaleString('en-US', { minimumFractionDigits: 2 })}
-                </span>
-              </div>
-            </div>
           </div>
         </div>
-      </aside>
 
-      {/* MAIN CONTENT AREA */}
-      <main className="flex-1 flex flex-col h-screen overflow-y-auto bg-[#F5F5F7] dark:bg-[#000000]">
+        {/* Mobile Compact Nav */}
+        <div className="flex md:hidden items-center gap-1.5 overflow-x-auto px-4 pb-2.5 scrollbar-thin">
+          {navItems.map(item => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setActiveTab(item.id)}
+              className={`px-3 py-1 rounded-full text-xs font-medium shrink-0 transition ${
+                activeTab === item.id
+                  ? 'bg-[#0E0E11] text-white dark:bg-[#B9CEE8] dark:text-[#0E0E11]'
+                  : 'text-[#6B7280] dark:text-[#8C8E96] border border-black/[0.08] dark:border-white/[0.08]'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      </header>
 
-        {/* Sticky Translucent Apple Glass Header */}
-        <header className="sticky top-0 z-20 apple-glass px-6 py-3.5">
-          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <h1 className="text-xl sm:text-2xl font-bold text-[#1D1D1F] dark:text-white tracking-[-0.03em] whitespace-nowrap">
-                {activeTab === 'dashboard' && 'Wallet & Overview'}
-                {activeTab === 'stats' && 'Monthly Stats'}
-                {activeTab === 'budgets' && 'Budgets & Accounts'}
-                {activeTab === 'transactions' && 'Transactions Database'}
-                {activeTab === 'settings' && 'Profile & Settings'}
-              </h1>
-            </div>
+      {/* MAIN CONTENT SHELL */}
+      <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-8 py-6 sm:py-8 space-y-6">
+        {/* EDITORIAL SUB-HEADER ROW */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <h1 className="text-2xl sm:text-[32px] font-semibold tracking-[-0.03em] text-[#0E0E11] dark:text-white leading-tight">
+              {activeTab === 'dashboard' && 'General statistics'}
+              {activeTab === 'stats' && 'Monthly statistics'}
+              {activeTab === 'budgets' && 'Accounts & budgets'}
+              {activeTab === 'transactions' && 'Transactions ledger'}
+              {activeTab === 'settings' && 'Workspace settings'}
+            </h1>
+            <p className="text-xs text-[#6B7280] dark:text-[#8C8E96] tabular-nums">
+              {selectedMonthName}
+              {' · '}Inflows {currencySymbol}{selectedMonthStats.income.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+              {' · '}Outflows {currencySymbol}{selectedMonthStats.expense.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+            </p>
+          </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center gap-1.5 bg-[#F2F2F7] dark:bg-[#2C2C2E] border border-black/[0.06] dark:border-white/10 rounded-full px-3.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white shadow-sm whitespace-nowrap">
-                <Calendar className="w-3.5 h-3.5 text-[#0071E3] shrink-0" />
-                <span className="text-[#86868B] hidden sm:inline">Month:</span>
-                <select
-                  value={globalSelectedMonth}
-                  onChange={e => setGlobalSelectedMonth(e.target.value)}
-                  className="bg-transparent text-[#1D1D1F] dark:text-white focus:outline-none cursor-pointer font-semibold tabular-nums"
-                >
-                  <option value="All" className="bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white">All Months</option>
-                  {allMonthsList.map(m => (
-                    <option key={m.key} value={m.key} className="bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white">{m.name}</option>
-                  ))}
-                </select>
-              </div>
+          {/* Crisp Outline Action Pills */}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => openNewTransaction('expense')}
+              className="px-3.5 py-1.5 rounded-full text-xs font-medium border border-black/[0.14] dark:border-white/[0.16] text-[#0E0E11] dark:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.07] transition flex items-center gap-1.5 bento-press cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" /> Expense
+            </button>
 
+            <button
+              type="button"
+              onClick={() => openNewTransaction('income')}
+              className="px-3.5 py-1.5 rounded-full text-xs font-medium border border-black/[0.14] dark:border-white/[0.16] text-[#0E0E11] dark:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.07] transition flex items-center gap-1.5 bento-press cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" /> Income
+            </button>
+
+            {budgets.length >= 2 && (
               <button
                 type="button"
-                onClick={() => setTheme(prev => (prev === 'light' ? 'dark' : 'light'))}
-                title={theme === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode'}
-                aria-label={theme === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode'}
-                className="w-8 h-8 rounded-full bg-[#F2F2F7] hover:bg-[#E5E5EA] dark:bg-[#2C2C2E] dark:hover:bg-white/15 border border-black/[0.06] dark:border-white/10 flex items-center justify-center text-[#1D1D1F] dark:text-white transition active:scale-[0.98] shrink-0"
+                onClick={() => handleOpenTransfer()}
+                className="px-3.5 py-1.5 rounded-full text-xs font-medium border border-black/[0.14] dark:border-white/[0.16] text-[#0E0E11] dark:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.07] transition flex items-center gap-1.5 bento-press cursor-pointer whitespace-nowrap"
               >
-                {theme === 'light' ? <Moon className="w-3.5 h-3.5 text-[#6E6E73]" /> : <Sun className="w-3.5 h-3.5 text-[#FF9F0A]" />}
+                <ArrowRightLeft className="w-3.5 h-3.5" /> Transfer
               </button>
+            )}
 
-              <button
-                onClick={() => setIsAiOpen(true)}
-                className="flex items-center gap-1.5 bg-[#0071E3] hover:bg-[#0077ED] text-white px-3.5 py-1.5 rounded-full text-xs font-semibold transition active:scale-[0.98] whitespace-nowrap"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>AI Insights</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => setIsUploadStatementOpen(true)}
+              className="px-3.5 py-1.5 rounded-full text-xs font-medium border border-black/[0.14] dark:border-white/[0.16] text-[#0E0E11] dark:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.07] transition flex items-center gap-1.5 bento-press cursor-pointer whitespace-nowrap"
+            >
+              <Upload className="w-3.5 h-3.5" /> Import Statement
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsAiOpen(true)}
+              className="px-4 py-1.5 rounded-full text-xs font-semibold bg-[#0E0E11] text-white dark:bg-[#B9CEE8] dark:text-[#0E0E11] hover:opacity-90 transition flex items-center gap-1.5 bento-press cursor-pointer whitespace-nowrap"
+            >
+              <BarChart3 className="w-3.5 h-3.5" /> Financial Review
+            </button>
           </div>
+        </div>
 
-          {/* Mobile Nav Bar */}
-          <div className="flex md:hidden items-center gap-1.5 overflow-x-auto pt-3 pb-0.5 scrollbar-none">
-            {([
-              { id: 'dashboard', label: 'Dashboard' },
-              { id: 'stats', label: 'Stats' },
-              { id: 'budgets', label: 'Budgets' },
-              { id: 'transactions', label: 'Ledger' },
-              { id: 'settings', label: 'Settings' }
-            ] as const).map(tab => (
-              <button
-                key={tab.id}
-                onClick={() => setActiveTab(tab.id)}
-                className={`px-3 py-1 rounded-full text-xs font-semibold shrink-0 transition ${
-                  activeTab === tab.id ? 'bg-[#0071E3] text-white' : 'bg-[#F2F2F7] dark:bg-[#2C2C2E] text-[#6E6E73] dark:text-[#86868B]'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-        </header>
-
-        <div className="p-6 flex-1">
-          {/* ROUTED PAGES */}
+        {/* ROUTED PAGES */}
+        <div>
           {activeTab === 'dashboard' && (
             <DashboardPage
               transactions={displayTransactions}
@@ -2261,6 +2313,7 @@ export default function App() {
               onDeleteTx={handleDeleteTx}
               onOpenAddBudget={() => setIsAddBudgetOpen(true)}
               onNavigateBudgets={() => setActiveTab('budgets')}
+              onNavigateTransactions={() => setActiveTab('transactions')}
               onMarkCleared={handleMarkTransactionCleared}
               onOpenLinkTransfer={(tx) => setLinkTransferState({ primary: tx, partner: null })}
             />
@@ -2299,6 +2352,8 @@ export default function App() {
               onReorderBudgetToIndex={handleMoveBudgetToIndex}
               onRecalculateLiquidBalance={handleRecalculateLiquidBalance}
               onRecalculateAccountBalance={handleRecalculateAccountBalance}
+              onLockOpeningBalance={handleLockOpeningBalanceFromDrift}
+              onReconcileRealBalance={handleReconcileAccountRealBalance}
               onUpdateCardInstallments={handleUpdateCardInstallments}
             />
           )}
@@ -2482,6 +2537,7 @@ export default function App() {
                 ? Number(data.creditLimit || data.limit || 0)
                 : data.actualUsedAmount,
             accountBalance: data.accountBalance,
+            openingBalance: data.openingBalance,
             apr: data.apr,
             overdraftPercentage: data.overdraftPercentage,
             loanTermMonths: data.loanTermMonths,
@@ -2518,6 +2574,7 @@ export default function App() {
 
       <EditBudgetModal
         budget={editingBudget}
+        transactions={transactions}
         onClose={() => setEditingBudget(null)}
         availableCategories={availableCategories}
         currencySymbol={currencySymbol}
@@ -2549,6 +2606,7 @@ export default function App() {
             ...(isLiquid
               ? {
                   accountBalance: updated.accountBalance ?? 0,
+                  openingBalance: updated.openingBalance ?? 0,
                   ...(nextAccountType === 'bank_account' && updated.apr !== undefined ? { apr: updated.apr } : {})
                 }
               : {}),
@@ -2558,6 +2616,7 @@ export default function App() {
                   creditLimit: updated.creditLimit ?? 0,
                   overdraftPercentage: updated.overdraftPercentage ?? 0,
                   actualUsedAmount: updated.actualUsedAmount ?? editingBudget.actualUsedAmount ?? 0,
+                  ...(updated.openingBalance !== undefined ? { openingBalance: updated.openingBalance } : {}),
                   ...(updated.cutoffDate ? { cutoffDate: updated.cutoffDate.trim().slice(0, 40) } : {}),
                   ...(updated.dueDate ? { dueDate: updated.dueDate.trim().slice(0, 40) } : {}),
                   ...(updated.softCap !== undefined && updated.softCap > 0 ? { softCap: Number(updated.softCap) } : {}),

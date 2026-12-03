@@ -72,15 +72,10 @@ export default function TransactionDetailDrawer({
     : `US$ ${(tx.amount / fxRate).toLocaleString('en-US', { minimumFractionDigits: 2 })}`;
 
   return (
-    <div className="fixed inset-0 z-50 overflow-hidden bg-black/30 dark:bg-black/60 backdrop-blur-sm flex justify-end">
-      <div
-        className="w-full max-w-md bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-[#F5F5F7] h-full shadow-2xl border-l border-black/[0.06] dark:border-white/10 flex flex-col justify-between overflow-y-auto animate-in slide-in-from-right duration-300"
-        style={{
-          fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Inter", sans-serif'
-        }}
-      >
+    <div className="fixed inset-0 z-50 overflow-hidden bg-black/45 dark:bg-black/75 backdrop-blur-sm flex justify-end">
+      <div className="w-full max-w-md bg-white dark:bg-[#17171A] text-[#0E0E11] dark:text-[#F4F4F6] h-full shadow-2xl border-l border-black/[0.08] dark:border-white/[0.1] flex flex-col justify-between overflow-y-auto animate-in slide-in-from-right duration-300">
         {/* Header */}
-        <div className="p-6 border-b border-black/[0.06] dark:border-white/10 flex items-center justify-between sticky top-0 bg-white/85 dark:bg-[#1C1C1E]/90 backdrop-blur-xl z-10">
+        <div className="p-6 border-b border-black/[0.06] dark:border-white/[0.08] flex items-center justify-between sticky top-0 bg-white/90 dark:bg-[#17171A]/95 backdrop-blur-md z-10">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="text-xs uppercase tracking-wider font-semibold text-[#86868B]">
               Transaction Details
@@ -259,13 +254,13 @@ export default function TransactionDetailDrawer({
         </div>
 
         {/* Footer Actions */}
-        <div className="p-6 border-t border-black/[0.06] dark:border-white/10 bg-white dark:bg-[#1C1C1E] flex flex-wrap items-center gap-2">
+        <div className="p-6 border-t border-black/[0.06] dark:border-white/[0.08] bg-white dark:bg-[#17171A] flex flex-wrap items-center gap-2">
           <button
             onClick={() => {
               onEdit(tx);
               onClose();
             }}
-            className="flex-1 min-w-[120px] py-2.5 rounded-full text-xs font-semibold bg-[#0071E3] hover:bg-[#0077ED] text-white transition active:scale-[0.98]"
+            className="flex-1 min-w-[120px] py-2.5 rounded-full text-xs font-semibold bg-[#0E0E11] dark:bg-[#B9CEE8] text-white dark:text-[#0E0E11] hover:opacity-90 transition cursor-pointer"
           >
             Edit Transaction
           </button>

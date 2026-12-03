@@ -28,6 +28,7 @@ interface AddBudgetModalProps {
     creditLimit?: number;
     actualUsedAmount?: number;
     accountBalance?: number;
+    openingBalance?: number;
     apr?: number;
     overdraftPercentage?: number;
     loanTermMonths?: number;
@@ -62,6 +63,7 @@ export default function AddBudgetModal({
   const [limit, setLimit] = useState('');
   const [creditLimit, setCreditLimit] = useState('');
   const [accountBalance, setAccountBalance] = useState('');
+  const [initialCardDebt, setInitialCardDebt] = useState('');
   const [apr, setApr] = useState('');
   const [overdraftPercentage, setOverdraftPercentage] = useState('');
   const [cutoffDate, setCutoffDate] = useState('');
@@ -141,6 +143,7 @@ export default function AddBudgetModal({
     let computedApr: number | undefined;
     let computedOverdraft: number | undefined;
     let computedAccountBalance: number | undefined;
+    let computedOpeningBalance: number | undefined;
     let computedLoanTerm: number | undefined;
     let computedLoanQuotas: LoanQuota[] | undefined;
 
@@ -152,6 +155,10 @@ export default function AddBudgetModal({
       computedCreditLimit = baseCredit;
       computedOverdraft = overPct;
       computedApr = apr ? parseFloat(apr) : undefined;
+      computedOpeningBalance =
+        initialCardDebt.trim() !== ''
+          ? Math.max(0, Number((parseFloat(initialCardDebt) || 0).toFixed(2)))
+          : undefined;
     } else if (accountType === 'loan') {
       const principal = Math.max(0, parseFloat(creditLimit) || 0);
       const parsedApr = Math.max(0, parseFloat(apr) || 0);
@@ -174,7 +181,8 @@ export default function AddBudgetModal({
       computedLoanTerm = term;
       computedLoanQuotas = loanQuotas.length > 0 ? loanQuotas : generated.quotas;
     } else if (accountType === 'bank_account' || accountType === 'debit_account') {
-      computedAccountBalance = parseFloat(accountBalance) || 0;
+      computedAccountBalance = Number((parseFloat(accountBalance) || 0).toFixed(2));
+      computedOpeningBalance = computedAccountBalance;
       computedLimit = limit ? parseFloat(limit) || 0 : 0;
       computedApr = accountType === 'bank_account' && apr ? parseFloat(apr) : undefined;
     } else {
@@ -198,9 +206,10 @@ export default function AddBudgetModal({
           accountType === 'loan'
             ? computedCreditLimit || 0
             : accountType === 'credit_card'
-            ? 0
+            ? computedOpeningBalance || 0
             : undefined,
         accountBalance: computedAccountBalance,
+        openingBalance: computedOpeningBalance,
         apr: computedApr,
         overdraftPercentage: computedOverdraft,
         loanTermMonths: computedLoanTerm,
@@ -414,6 +423,21 @@ export default function AddBudgetModal({
                         className="w-full bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-amber-500"
                       />
                     </div>
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] text-[#86868B] block mb-1">
+                      Balance Inicial No Pagado de Ciclos Anteriores ({currencySymbol}, opcional)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      placeholder="0.00"
+                      value={initialCardDebt}
+                      onChange={e => setInitialCardDebt(e.target.value)}
+                      className="w-full bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-amber-500"
+                    />
                   </div>
 
                   <div className="grid grid-cols-2 gap-2.5 pt-1">

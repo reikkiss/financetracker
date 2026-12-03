@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import {
   Plus,
   ArrowDownRight,
@@ -9,7 +9,8 @@ import {
   Wallet,
   ArrowRightLeft,
   AlertTriangle,
-  CheckCircle2
+  CheckCircle2,
+  Calendar
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -17,10 +18,7 @@ import {
   Area,
   XAxis,
   YAxis,
-  Tooltip,
-  PieChart as RechartsPie,
-  Pie,
-  Cell
+  Tooltip
 } from 'recharts';
 import { Budget } from './BudgetsPage';
 import TransactionDetailDrawer from './TransactionDetailDrawer';
@@ -38,7 +36,9 @@ import {
   isDebtPaymentTransfer,
   isPureInternalTransfer,
   isRealExpenseTransaction,
-  getTransactionExpenseCategory
+  getTransactionExpenseCategory,
+  calculateLiquidAccountLedgerSummary,
+  calculateCreditCardCycleSummary
 } from '../utils/financeMath';
 
 export interface Transaction {
@@ -85,34 +85,24 @@ interface DashboardPageProps {
   onDeleteTx: (id: string) => void;
   onOpenAddBudget?: () => void;
   onNavigateBudgets?: () => void;
+  onNavigateTransactions?: () => void;
   onMarkCleared?: (txId: string) => void;
   onOpenLinkTransfer?: (tx: Transaction) => void;
   selectedMonth?: string;
 }
 
-const APPLE_PALETTE = [
-  '#0071E3', // Apple Blue
-  '#34C759', // Apple Green
-  '#FF9F0A', // Apple Amber
-  '#AF52DE', // Apple Purple
-  '#FF2D55', // Apple Pink
-  '#5AC8FA', // Apple Sky
-  '#FF3B30', // Apple Red
-  '#5856D6'  // Apple Indigo
-];
-
 function CustomChartTooltip({ active, payload, label, displaySymbol }: any) {
   if (active && payload && payload.length) {
     return (
-      <div className="bg-white/95 dark:bg-[#1C1C1E]/95 border border-black/[0.08] dark:border-white/10 rounded-2xl p-3 shadow-[0_8px_30px_rgba(0,0,0,0.12)] dark:shadow-2xl backdrop-blur-xl text-xs space-y-1">
-        <div className="font-semibold text-[#86868B] text-[11px] tabular-nums">{label}</div>
+      <div className="bg-white dark:bg-[#1E1E22] border border-black/[0.08] dark:border-white/[0.12] rounded-2xl p-3 shadow-lg text-xs space-y-1">
+        <div className="font-semibold text-[#6B7280] dark:text-[#8C8E96] text-[11px] tabular-nums">{label}</div>
         {payload.map((entry: any, index: number) => (
-          <div key={`item-${index}`} className="flex items-center justify-between gap-3 text-[#1D1D1F] dark:text-white">
+          <div key={`item-${index}`} className="flex items-center justify-between gap-3 text-[#0E0E11] dark:text-white">
             <span className="flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full" style={{ backgroundColor: entry.color }} />
-              <span className="text-[#86868B] capitalize">{entry.name}:</span>
+              <span className="text-[#6B7280] dark:text-[#8C8E96] capitalize">{entry.name}:</span>
             </span>
-            <span className="font-bold tabular-nums">
+            <span className="font-semibold font-mono-num">
               {displaySymbol}{Number(entry.value).toLocaleString('en-US', { minimumFractionDigits: 2 })}
             </span>
           </div>
@@ -121,6 +111,14 @@ function CustomChartTooltip({ active, payload, label, displaySymbol }: any) {
     );
   }
   return null;
+}
+
+function formatCompactMetric(value: number, symbol: string): string {
+  const abs = Math.abs(value);
+  const sign = value < 0 ? '-' : '';
+  if (abs >= 1_000_000) return `${sign}${symbol}${(abs / 1_000_000).toFixed(2)}M`;
+  if (abs >= 100_000) return `${sign}${symbol}${(abs / 1_000).toFixed(1)}k`;
+  return `${sign}${symbol}${abs.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 export default function DashboardPage({
@@ -140,6 +138,7 @@ export default function DashboardPage({
   onDeleteTx,
   onOpenAddBudget,
   onNavigateBudgets,
+  onNavigateTransactions,
   onMarkCleared,
   onOpenLinkTransfer,
   selectedMonth
@@ -150,8 +149,14 @@ export default function DashboardPage({
   const [selectedTxForDetail, setSelectedTxForDetail] = useState<Transaction | null>(null);
   const [feedStatusFilter, setFeedStatusFilter] = useState<'all' | 'pending' | 'cleared'>('all');
   const [feedSearch, setFeedSearch] = useState('');
+  const [showAllCategories, setShowAllCategories] = useState(false);
+  const feedSectionRef = useRef<HTMLElement | null>(null);
 
-  // Currency display multiplier based on user's base currency vs selected Apple pill
+  const currentCalendarMonth = useMemo(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  }, []);
+
   const { displaySymbol, fxMultiplier } = useMemo(() => {
     const baseIsDop = currencyCode === 'DOP' || currencySymbol === 'RD$';
     if (currencySegment === 'All') {
@@ -175,16 +180,18 @@ export default function DashboardPage({
       maximumFractionDigits: 2
     })}`;
 
-  // 1. Compute True Net Liquid Balance & Total Credit Exposure strictly from DB records
+  // 1. Real balances & debt exposure
   const {
     netLiquidCash,
     totalCreditExposure,
+    totalCreditCapacity,
     creditAccountsCount,
     pendingFlotantesSum,
     pendingCount
   } = useMemo(() => {
     let liquid = 0;
     let exposure = 0;
+    let capacity = 0;
     let debtCount = 0;
     let flotantes = 0;
     let pCount = 0;
@@ -194,11 +201,20 @@ export default function DashboardPage({
         liquid += Number(b.accountBalance) || 0;
       } else if (b.accountType === 'credit_card' || b.accountType === 'loan') {
         exposure += Number(b.actualUsedAmount) || 0;
+        if (b.accountType === 'credit_card') {
+          const { monthlyLimit } = calculateCreditCardMonthlyLimit(
+            Number(b.creditLimit || b.limit || 0),
+            b.overdraftPercentage || 0
+          );
+          capacity += monthlyLimit > 0 ? monthlyLimit : Number(b.creditLimit || b.limit || 0);
+        } else {
+          capacity += Number(b.creditLimit || b.limit || 0);
+        }
         debtCount += 1;
       }
     });
 
-    transactions.forEach(t => {
+    fullLedgerTransactions.forEach(t => {
       if (t.emailOutcome === 'declined') return;
       if (t.status === 'pending') {
         flotantes += Number(t.amount) || 0;
@@ -209,13 +225,166 @@ export default function DashboardPage({
     return {
       netLiquidCash: liquid,
       totalCreditExposure: exposure,
+      totalCreditCapacity: capacity,
       creditAccountsCount: debtCount,
       pendingFlotantesSum: flotantes,
       pendingCount: pCount
     };
-  }, [budgets, transactions]);
+  }, [budgets, fullLedgerTransactions]);
 
-  // 2. Filter transactions for feed
+  const creditUtilizationPct = useMemo(() => {
+    if (totalCreditCapacity <= 0) return 0;
+    return Math.min(100, Math.round((totalCreditExposure / totalCreditCapacity) * 100));
+  }, [totalCreditExposure, totalCreditCapacity]);
+
+  // 2. Category breakdown (real expenses incl. card & loan payments)
+  const allCategories = useMemo(() => {
+    const map: Record<string, number> = {};
+    transactions
+      .filter(t => isRealExpenseTransaction(t, budgets))
+      .forEach(t => {
+        const cat = getTransactionExpenseCategory(t, budgets);
+        map[cat] = (map[cat] || 0) + t.amount;
+      });
+    const total = Object.values(map).reduce((s, v) => s + v, 0);
+    return Object.entries(map)
+      .map(([name, value]) => ({
+        name,
+        value,
+        percent: total > 0 ? (value / total) * 100 : 0
+      }))
+      .sort((a, b) => b.value - a.value);
+  }, [transactions, budgets]);
+
+  const displayedCategories = showAllCategories ? allCategories.slice(0, 7) : allCategories.slice(0, 3);
+  const topCategoryMax = allCategories[0]?.value || 1;
+
+  // 3. Chart timeline data converted to active currency segment
+  const convertedChartData = useMemo(() => {
+    return monthlyChartData.map(pt => ({
+      name: pt.name || pt.date || 'Month',
+      income: Number(((pt.income || 0) * fxMultiplier).toFixed(2)),
+      expense: Number(((pt.expense || 0) * fxMultiplier).toFixed(2)),
+      cashflow: Number(((pt.cashflow || 0) * fxMultiplier).toFixed(2))
+    }));
+  }, [monthlyChartData, fxMultiplier]);
+
+  // 4. Vertical Pill Equalizer Bars for Ice Periwinkle Card (11 real periods or days)
+  const equalizerBars = useMemo(() => {
+    const slots = 11;
+    // Prefer monthly activity bars if we have >= 3 months, else daily buckets across active month
+    if (convertedChartData.length >= 3) {
+      const slice = convertedChartData.slice(-slots);
+      const maxVal = Math.max(
+        1,
+        ...slice.map(d => Math.max(d.income || 0, d.expense || 0))
+      );
+      const padded = Array.from({ length: slots }, (_, i) => {
+        const offset = i - (slots - slice.length);
+        if (offset < 0) return { label: '', value: 0, ratio: 0 };
+        const d = slice[offset];
+        const v = Math.max(d.income || 0, d.expense || 0);
+        return {
+          label: d.name,
+          value: v,
+          ratio: v > 0 ? Math.max(0.18, v / maxVal) : 0
+        };
+      });
+      return padded;
+    }
+
+    // Group active transactions into 11 3-day buckets across month (Days 1-3, 4-6, ..., 28-31)
+    const buckets = Array.from({ length: slots }, (_, i) => ({
+      label: `Days ${i * 3 + 1}-${Math.min(31, (i + 1) * 3)}`,
+      value: 0,
+      ratio: 0
+    }));
+    transactions.forEach(t => {
+      if (t.emailOutcome === 'declined' || isPureInternalTransfer(t, budgets)) return;
+      const dayNum = parseInt((t.date || '').slice(8, 10), 10);
+      if (!isNaN(dayNum) && dayNum >= 1 && dayNum <= 31) {
+        const idx = Math.min(slots - 1, Math.floor((dayNum - 1) / 3));
+        buckets[idx].value += (Number(t.amount) || 0) * fxMultiplier;
+      }
+    });
+    const maxB = Math.max(1, ...buckets.map(b => b.value));
+    return buckets.map(b => ({
+      ...b,
+      ratio: b.value > 0 ? Math.max(0.16, b.value / maxB) : 0
+    }));
+  }, [convertedChartData, transactions, budgets, fxMultiplier]);
+
+  // 5. Dot-Matrix Stacked Column Data for Blush Lilac Card (16 columns from real spending & credit charges)
+  const dotMatrixColumns = useMemo(() => {
+    const colCount = 16;
+    const cols = Array.from({ length: colCount }, (_, i) => ({
+      index: i,
+      label: `${Math.min(30, i * 2 + 1)}`,
+      value: 0,
+      isCurrentHalf: i >= 8
+    }));
+    transactions.forEach(t => {
+      if (t.emailOutcome === 'declined') return;
+      if (!isRealExpenseTransaction(t, budgets) && !t.isTransfer) return;
+      const dayNum = parseInt((t.date || '').slice(8, 10), 10);
+      if (!isNaN(dayNum) && dayNum >= 1 && dayNum <= 31) {
+        const idx = Math.min(colCount - 1, Math.floor((dayNum - 1) / 2));
+        cols[idx].value += Number(t.amount) || 0;
+      }
+    });
+    const maxVal = Math.max(1, ...cols.map(c => c.value));
+    return cols.map(c => {
+      const dots = c.value <= 0 ? 1 : Math.min(7, Math.max(2, Math.round((c.value / maxVal) * 7)));
+      return { ...c, dots };
+    });
+  }, [transactions, budgets]);
+
+  // 6. Monthly Comparison (Current vs Previous month)
+  const monthComparison = useMemo(() => {
+    const curr = convertedChartData[convertedChartData.length - 1];
+    const prev = convertedChartData[convertedChartData.length - 2];
+    const currExp = curr ? curr.expense : totalExpense * fxMultiplier;
+    const prevExp = prev ? prev.expense : 0;
+    const pctDelta =
+      prevExp > 0
+        ? ((currExp - prevExp) / prevExp) * 100
+        : currExp > 0
+        ? 100
+        : 0;
+    const maxBar = Math.max(1, currExp, prevExp);
+    const formatShortMonth = (ym?: string) => {
+      if (!ym || !/^\d{4}-\d{2}$/.test(ym)) return ym || 'Prev';
+      const [y, m] = ym.split('-').map(Number);
+      return new Date(y, m - 1, 1).toLocaleString('en-US', { month: 'short' });
+    };
+    return {
+      currVal: currExp,
+      prevVal: prevExp,
+      pctDelta,
+      currHeightPct: Math.max(24, Math.round((currExp / maxBar) * 100)),
+      prevHeightPct: prevExp > 0 ? Math.max(24, Math.round((prevExp / maxBar) * 100)) : 28,
+      currLabel: formatShortMonth(curr?.name || (selectedMonth && selectedMonth !== 'All' ? selectedMonth : currentCalendarMonth)),
+      prevLabel: formatShortMonth(prev?.name || 'Prior')
+    };
+  }, [convertedChartData, totalExpense, fxMultiplier, selectedMonth, currentCalendarMonth]);
+
+  // 7. Inflow / Outflow Ratio & Savings Rate
+  const { incomeSharePct, expenseSharePct, savingsRatePct } = useMemo(() => {
+    const totalFlow = totalIncome + totalExpense;
+    const inShare = totalFlow > 0 ? Math.round((totalIncome / totalFlow) * 100) : 0;
+    const outShare = totalFlow > 0 ? 100 - inShare : 0;
+    const savRate =
+      totalIncome > 0
+        ? Math.round(((totalIncome - totalExpense) / totalIncome) * 100)
+        : 0;
+    return {
+      incomeSharePct: inShare,
+      expenseSharePct: outShare,
+      savingsRatePct: savRate
+    };
+  }, [totalIncome, totalExpense]);
+
+  // 8. Filter transactions for activity feed
   const filteredFeed = useMemo(() => {
     return transactions.filter(t => {
       if (feedStatusFilter === 'pending' && (t.status !== 'pending' || t.emailOutcome === 'declined')) return false;
@@ -230,35 +399,6 @@ export default function DashboardPage({
       return true;
     });
   }, [transactions, feedStatusFilter, feedSearch]);
-
-  // 3. Category breakdown for donut (including real debt and card payment expenses)
-  const categoryData = useMemo(() => {
-    const map: Record<string, number> = {};
-    transactions
-      .filter(t => isRealExpenseTransaction(t, budgets))
-      .forEach(t => {
-        const cat = getTransactionExpenseCategory(t, budgets);
-        map[cat] = (map[cat] || 0) + (t.amount * fxMultiplier);
-      });
-    const total = Object.values(map).reduce((s, v) => s + v, 0);
-    return Object.entries(map)
-      .map(([name, value]) => ({
-        name,
-        value,
-        percent: total > 0 ? (value / total) * 100 : 0
-      }))
-      .sort((a, b) => b.value - a.value)
-      .slice(0, 6);
-  }, [transactions, budgets, fxMultiplier]);
-
-  const convertedChartData = useMemo(() => {
-    return monthlyChartData.map(pt => ({
-      name: pt.name || pt.date || 'Month',
-      income: Number(((pt.income || 0) * fxMultiplier).toFixed(2)),
-      expense: Number(((pt.expense || 0) * fxMultiplier).toFixed(2)),
-      cashflow: Number(((pt.cashflow || 0) * fxMultiplier).toFixed(2))
-    }));
-  }, [monthlyChartData, fxMultiplier]);
 
   const walletAccounts = useMemo(
     () =>
@@ -275,124 +415,378 @@ export default function DashboardPage({
   const displayedWalletCards = walletAccounts.length > 0 ? walletAccounts : budgets;
 
   return (
-    <div
-      className="space-y-8 max-w-7xl mx-auto pb-12"
-      style={{
-        fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", sans-serif'
-      }}
-    >
-      {/* 1. HERO SHOWCASE (Apple Store Banner Aesthetic) */}
-      <section className="bg-white dark:bg-gradient-to-b dark:from-[#1C1C1E] dark:to-[#141416] border border-black/[0.04] dark:border-white/10 rounded-3xl p-6 sm:p-8 shadow-[0_4px_24px_rgba(0,0,0,0.04)] dark:shadow-2xl relative overflow-hidden">
-        <div className="absolute -top-24 -right-24 w-96 h-96 bg-[#0071E3]/[0.07] dark:bg-[#0071E3]/15 rounded-full blur-3xl pointer-events-none" />
-        <div className="absolute -bottom-24 -left-24 w-96 h-96 bg-[#34C759]/[0.06] dark:bg-[#34C759]/10 rounded-full blur-3xl pointer-events-none" />
+    <div className="space-y-8 pb-12">
+      {/* 1. EDITORIAL BENTO GRID (Obsidian + Ice Periwinkle + Blush Lilac) */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5">
+        {/* LEFT COLUMN (4 cols): Tall Ice Periwinkle Card + Stacked Dark Pending Conversion Tile */}
+        <div className="lg:col-span-4 flex flex-col gap-4 sm:gap-5">
+          <div className="bento-periwinkle p-6 sm:p-7 flex flex-col justify-between min-h-[370px] flex-1">
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-[#0E0E11]/75">
+                  Net liquid cash
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <div className="flex items-center p-0.5 rounded-full bg-[#0E0E11]/10 text-[10px] font-semibold">
+                    {(['All', 'DOP', 'USD'] as const).map(seg => (
+                      <button
+                        key={seg}
+                        type="button"
+                        onClick={() => setCurrencySegment(seg)}
+                        className={`px-2 py-0.5 rounded-full transition cursor-pointer ${
+                          currencySegment === seg
+                            ? 'bg-[#0E0E11] text-white'
+                            : 'text-[#0E0E11]/70 hover:text-[#0E0E11]'
+                        }`}
+                      >
+                        {seg === 'DOP' ? 'RD$' : seg === 'USD' ? 'US$' : 'All'}
+                      </button>
+                    ))}
+                  </div>
+                  <Calendar className="w-4 h-4 text-[#0E0E11]/65 shrink-0" />
+                </div>
+              </div>
 
-        <div className="relative z-10 space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <span className="text-[12px] uppercase tracking-[0.04em] font-semibold text-[#86868B] block mb-1">
-                AVAILABLE NET LIQUID CASH
-              </span>
-              <div className="flex items-baseline gap-3 flex-wrap">
-                <span className="text-4xl sm:text-5xl font-bold tracking-[-0.04em] text-[#1D1D1F] dark:text-white tabular-nums">
-                  {formatAmt(netLiquidCash)}
-                </span>
-                <span className="text-xs font-semibold text-[#248A3D] dark:text-[#34C759] flex items-center gap-1 tabular-nums">
-                  <ArrowUpRight className="w-4 h-4" />
-                  Net Flow: {formatAmt(totalIncome - totalExpense)}
-                </span>
+              <div>
+                <div className="text-3xl sm:text-[42px] font-semibold tracking-[-0.04em] text-[#0E0E11] leading-none font-mono-num">
+                  {formatCompactMetric(netLiquidCash * fxMultiplier, displaySymbol)}
+                </div>
+                <div className="text-[11px] font-medium text-[#0E0E11]/70 mt-2 tabular-nums">
+                  Full balance {formatAmt(netLiquidCash)} · Net flow {totalIncome - totalExpense >= 0 ? '+' : ''}{formatAmt(totalIncome - totalExpense)}
+                </div>
               </div>
             </div>
 
-            {/* Currency Segmented Control (Apple iOS Style Pill) */}
-            <div className="flex items-center p-1 bg-[#F2F2F7] dark:bg-[#2C2C2E] rounded-full border border-black/[0.04] dark:border-white/5 self-start sm:self-center">
-              <button
-                type="button"
-                onClick={() => setCurrencySegment('All')}
-                className={`py-1.5 px-3.5 rounded-full text-xs font-semibold transition ${
-                  currencySegment === 'All'
-                    ? 'bg-[#0071E3] text-white shadow-sm'
-                    : 'text-[#6E6E73] dark:text-[#86868B] hover:text-[#1D1D1F] dark:hover:text-white'
-                }`}
-              >
-                All Accounts
-              </button>
-              <button
-                type="button"
-                onClick={() => setCurrencySegment('DOP')}
-                className={`py-1.5 px-3.5 rounded-full text-xs font-semibold transition ${
-                  currencySegment === 'DOP'
-                    ? 'bg-[#0071E3] text-white shadow-sm'
-                    : 'text-[#6E6E73] dark:text-[#86868B] hover:text-[#1D1D1F] dark:hover:text-white'
-                }`}
-              >
-                RD$ Pesos
-              </button>
-              <button
-                type="button"
-                onClick={() => setCurrencySegment('USD')}
-                className={`py-1.5 px-3.5 rounded-full text-xs font-semibold transition ${
-                  currencySegment === 'USD'
-                    ? 'bg-[#0071E3] text-white shadow-sm'
-                    : 'text-[#6E6E73] dark:text-[#86868B] hover:text-[#1D1D1F] dark:hover:text-white'
-                }`}
-              >
-                US$ Dollars
-              </button>
+            {/* Vertical Rounded-Pill Equalizer Visualization */}
+            <div className="pt-8">
+              <div className="flex items-end justify-between gap-1.5 h-36 px-1">
+                {equalizerBars.map((bar, idx) => {
+                  const hasValue = bar.ratio > 0;
+                  const heightPx = hasValue ? Math.max(20, Math.round(bar.ratio * 136)) : 14;
+                  return (
+                    <div
+                      key={idx}
+                      className="flex-1 flex flex-col items-center justify-end h-full group relative"
+                      title={bar.label ? `${bar.label}: ${displaySymbol}${bar.value.toLocaleString('en-US', { minimumFractionDigits: 2 })}` : undefined}
+                    >
+                      <div
+                        className={`w-full max-w-[16px] rounded-full transition-all duration-300 ${
+                          hasValue ? 'bg-[#0E0E11] group-hover:opacity-80' : 'bg-[#0E0E11]/20'
+                        }`}
+                        style={{ height: `${heightPx}px` }}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="flex items-center justify-between text-[10px] text-[#0E0E11]/55 font-medium pt-2.5 tabular-nums">
+                <span>{equalizerBars.find(b => b.label)?.label || 'Start'}</span>
+                <span>Activity cadence</span>
+                <span>{equalizerBars[equalizerBars.length - 1]?.label || 'Latest'}</span>
+              </div>
             </div>
           </div>
 
-          {/* Metric Eyebrows Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-4 border-t border-black/[0.06] dark:border-white/10">
-            <div className="bg-[#F5F5F7] dark:bg-[#2C2C2E]/50 rounded-2xl p-4 border border-black/[0.03] dark:border-white/5">
-              <span className="text-[11px] uppercase tracking-[0.04em] font-semibold text-[#86868B] block mb-1">
-                TOTAL CREDIT & LOAN EXPOSURE
+          {/* Bottom Stacked Dark Tile (Pending Flotantes) */}
+          <button
+            type="button"
+            onClick={() => {
+              setFeedStatusFilter(prev => (prev === 'pending' ? 'all' : 'pending'));
+              feedSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }}
+            className="bento-card p-5 flex items-center justify-between text-left hover:border-black/20 dark:hover:border-white/20 transition cursor-pointer group"
+          >
+            <div>
+              <span className="text-xs text-[#6B7280] dark:text-[#8C8E96] block">
+                Pending flotantes ({pendingCount})
               </span>
-              <div className="text-xl font-bold text-[#1D1D1F] dark:text-white tabular-nums">
-                {formatAmt(totalCreditExposure)}
+              <div className="text-2xl font-semibold text-[#0E0E11] dark:text-white mt-1 font-mono-num">
+                {formatAmt(pendingFlotantesSum)}
               </div>
-              <span className="text-[11px] text-[#86868B] mt-0.5 block">
+            </div>
+            <ArrowUpRight className="w-5 h-5 text-[#6B7280] dark:text-[#8C8E96] group-hover:text-[#0E0E11] dark:group-hover:text-white transition" />
+          </button>
+        </div>
+
+        {/* MIDDLE COLUMN (4 cols): Ranked Spending Categories + Monthly Pace Comparison */}
+        <div className="lg:col-span-4 flex flex-col gap-4 sm:gap-5">
+          {/* Top Spending Categories with Crisp Bottom Hairline Rules */}
+          <div className="bento-card p-6 flex flex-col justify-between flex-1 min-h-[245px]">
+            <div className="space-y-4">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-[#6B7280] dark:text-[#8C8E96]">
+                  Top spending categories
+                </span>
+                <span className="text-[11px] text-[#6B7280] dark:text-[#8C8E96] tabular-nums">
+                  {formatCompactMetric(totalExpense * fxMultiplier, displaySymbol)}
+                </span>
+              </div>
+
+              {displayedCategories.length > 0 ? (
+                <div className="space-y-3.5">
+                  {displayedCategories.map(cat => {
+                    const widthPct = Math.max(8, Math.round((cat.value / topCategoryMax) * 100));
+                    return (
+                      <div key={cat.name} className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-3 text-xs">
+                          <span className="text-[#0E0E11] dark:text-[#F4F4F6] font-medium truncate">
+                            {cat.name}
+                          </span>
+                          <span className="font-semibold text-[#0E0E11] dark:text-white font-mono-num shrink-0">
+                            {formatCompactMetric(cat.value * fxMultiplier, displaySymbol)}
+                          </span>
+                        </div>
+                        <div className="h-[2px] w-full bg-black/[0.08] dark:bg-white/[0.1] rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-[#0E0E11] dark:bg-white/85 rounded-full transition-all duration-500"
+                            style={{ width: `${widthPct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="py-6 text-xs text-[#6B7280] dark:text-[#8C8E96]">
+                  No expenses recorded for this period.
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between pt-5 mt-2">
+              <span className="text-xs text-[#6B7280] dark:text-[#8C8E96] tabular-nums">
+                {allCategories.length > 3
+                  ? showAllCategories
+                    ? `Showing top ${displayedCategories.length}`
+                    : `+${allCategories.length - 3} more`
+                  : `${allCategories.length} categories`}
+              </span>
+              {allCategories.length > 3 ? (
+                <button
+                  type="button"
+                  onClick={() => setShowAllCategories(v => !v)}
+                  className="px-4 py-1.5 rounded-full text-xs font-medium border border-black/[0.16] dark:border-white/[0.2] text-[#0E0E11] dark:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.08] transition cursor-pointer"
+                >
+                  {showAllCategories ? 'Show fewer' : 'View all categories'}
+                </button>
+              ) : onNavigateTransactions ? (
+                <button
+                  type="button"
+                  onClick={onNavigateTransactions}
+                  className="px-4 py-1.5 rounded-full text-xs font-medium border border-black/[0.16] dark:border-white/[0.2] text-[#0E0E11] dark:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.08] transition cursor-pointer"
+                >
+                  View ledger
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          {/* Monthly Pace Comparison (Hatched Prev vs Solid Periwinkle Current) */}
+          <div className="bento-card p-6 flex flex-col justify-between min-h-[215px]">
+            <div>
+              <span className="text-xs font-medium text-[#6B7280] dark:text-[#8C8E96] block">
+                Spending vs prior month
+              </span>
+              <div className="flex items-baseline gap-2 mt-1.5">
+                <span className="text-3xl sm:text-4xl font-semibold tracking-[-0.04em] text-[#0E0E11] dark:text-white font-mono-num">
+                  {monthComparison.pctDelta >= 0 ? '+' : ''}
+                  {monthComparison.pctDelta.toFixed(1)}%
+                </span>
+                <span className="text-[11px] text-[#6B7280] dark:text-[#8C8E96] tabular-nums">
+                  {formatCompactMetric(monthComparison.currVal, displaySymbol)} this cycle
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 pt-4 items-end">
+              <div className="space-y-1.5 flex flex-col items-center">
+                <div className="w-full h-16 flex items-end">
+                  <div
+                    className="w-full rounded-xl bento-hatch transition-all duration-500"
+                    style={{ height: `${monthComparison.prevHeightPct}%` }}
+                    title={`${monthComparison.prevLabel}: ${displaySymbol}${monthComparison.prevVal.toLocaleString('en-US', { minimumFractionDigits: 2 })}`}
+                  />
+                </div>
+                <span className="text-[11px] text-[#6B7280] dark:text-[#8C8E96] font-medium">
+                  {monthComparison.prevLabel}
+                </span>
+              </div>
+
+              <div className="space-y-1.5 flex flex-col items-center">
+                <div className="w-full h-16 flex items-end">
+                  <div
+                    className="w-full rounded-xl bg-[#B9CEE8] transition-all duration-500"
+                    style={{ height: `${monthComparison.currHeightPct}%` }}
+                    title={`${monthComparison.currLabel}: ${displaySymbol}${monthComparison.currVal.toLocaleString('en-US', { minimumFractionDigits: 2 })}`}
+                  />
+                </div>
+                <span className="text-[11px] text-[#0E0E11] dark:text-white font-semibold">
+                  {monthComparison.currLabel}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* RIGHT COLUMN (4 cols): Blush Lilac Dot-Matrix Card + 2 Micro Stat Cards */}
+        <div className="lg:col-span-4 flex flex-col gap-4 sm:gap-5">
+          {/* Blush Lilac Focal Card (#ECC7EC) */}
+          <div className="bento-blush p-6 sm:p-7 flex flex-col justify-between min-h-[300px] flex-1">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-xs font-medium text-[#0E0E11]/75">
+                  Credit utilization
+                </span>
+                <div className="flex items-center gap-3 text-[10px] font-medium text-[#0E0E11]/75">
+                  <span className="flex items-center gap-1">
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#0E0E11]/30" /> First half
+                  </span>
+                  <span className="flex items-center gap-1">
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#0E0E11]" /> Recent
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-baseline justify-between gap-3 flex-wrap">
+                <span className="text-4xl sm:text-[44px] font-semibold tracking-[-0.04em] text-[#0E0E11] leading-none font-mono-num">
+                  {creditUtilizationPct}%
+                </span>
+                <span className="text-xs font-semibold text-[#0E0E11]/80 font-mono-num">
+                  {formatAmt(totalCreditExposure)} used
+                </span>
+              </div>
+              <span className="text-[11px] text-[#0E0E11]/65 block">
                 {creditAccountsCount > 0
-                  ? `${creditAccountsCount} active credit/loan line(s)`
+                  ? `${creditAccountsCount} credit/loan line(s) · Cap ${formatCompactMetric(totalCreditCapacity * fxMultiplier, displaySymbol)}`
                   : 'No credit cards or loans linked'}
               </span>
             </div>
 
-            <div className="bg-[#FFF9F0] dark:bg-[#2C2C2E]/50 rounded-2xl p-4 border border-[#FF9F0A]/20 dark:border-white/5">
-              <span className="text-[11px] uppercase tracking-[0.04em] font-semibold text-[#B25000] dark:text-[#FF9F0A] block mb-1">
-                PENDING FLOTANTES ({pendingCount})
-              </span>
-              <div className="text-xl font-bold text-[#C93400] dark:text-[#FF9F0A] tabular-nums">
-                {formatAmt(pendingFlotantesSum)}
+            {/* Dot-Matrix Stacked Circle Column Chart */}
+            <div className="pt-6">
+              <div className="grid grid-cols-16 gap-1 items-end h-28">
+                {dotMatrixColumns.map(col => (
+                  <div
+                    key={col.index}
+                    className="flex flex-col-reverse items-center gap-[3px]"
+                    title={`Day ~${col.label}: ${displaySymbol}${(col.value * fxMultiplier).toLocaleString('en-US', { minimumFractionDigits: 2 })}`}
+                  >
+                    {Array.from({ length: col.dots }, (_, dIdx) => (
+                      <span
+                        key={dIdx}
+                        className={`w-2.5 h-2.5 rounded-full transition-all ${
+                          col.isCurrentHalf && col.value > 0
+                            ? 'bg-[#0E0E11]'
+                            : col.value > 0
+                            ? 'bg-[#0E0E11]/45'
+                            : 'bg-[#0E0E11]/18'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                ))}
               </div>
-              <span className="text-[11px] text-[#86868B] mt-0.5 block">
-                Awaiting statement reconciliation
+              <div className="flex items-center justify-between text-[10px] font-medium text-[#0E0E11]/65 pt-3 tabular-nums">
+                <span>Day 1</span>
+                <span>Day 10</span>
+                <span>Day 20</span>
+                <span>Day 30</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Two Bottom Micro-Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {/* Savings Rate + Vertical Tick Spectrum */}
+            <div className="bento-card p-5 flex flex-col justify-between space-y-4">
+              <div>
+                <span className="text-xs text-[#6B7280] dark:text-[#8C8E96] block">
+                  Monthly retention rate
+                </span>
+                <span className="text-2xl font-semibold text-[#0E0E11] dark:text-white font-mono-num block mt-1">
+                  {savingsRatePct >= 0 ? `+${savingsRatePct}%` : `${savingsRatePct}%`}
+                </span>
+              </div>
+
+              <div className="flex items-end justify-between gap-[3px] h-5 pt-1">
+                {Array.from({ length: 22 }, (_, i) => {
+                  const pctMark = ((i + 1) / 22) * 100;
+                  const active = pctMark <= Math.max(8, Math.abs(savingsRatePct));
+                  const h = 5 + Math.round((i / 21) * 11);
+                  return (
+                    <span
+                      key={i}
+                      className={`w-[2px] rounded-full transition-all ${
+                        active
+                          ? 'bg-[#0E0E11] dark:bg-[#B9CEE8]'
+                          : 'bg-black/15 dark:bg-white/15'
+                      }`}
+                      style={{ height: `${h}px` }}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Income vs Expense Ratio Split */}
+            <div className="bento-card p-5 flex flex-col justify-between space-y-4">
+              <span className="text-xs text-[#6B7280] dark:text-[#8C8E96] block">
+                Cashflow composition
               </span>
+              <div className="flex items-baseline justify-between gap-2">
+                <div>
+                  <span className="text-2xl font-semibold text-[#0E0E11] dark:text-white font-mono-num">
+                    {incomeSharePct}%
+                  </span>
+                  <span className="text-[11px] text-[#6B7280] dark:text-[#8C8E96] ml-1">in</span>
+                </div>
+                <div>
+                  <span className="text-2xl font-semibold text-[#0E0E11] dark:text-white font-mono-num">
+                    {expenseSharePct}%
+                  </span>
+                  <span className="text-[11px] text-[#6B7280] dark:text-[#8C8E96] ml-1">out</span>
+                </div>
+              </div>
             </div>
           </div>
         </div>
       </section>
 
-      {/* 2. APPLE WALLET / CARD BENTO SECTION */}
+      {/* 2. CONNECTED ACCOUNTS & WALLET SHELF */}
       <section className="space-y-4">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-3">
           <div>
-            <span className="text-[12px] uppercase tracking-[0.04em] font-semibold text-[#86868B] block">
-              WALLET & ACCOUNTS
+            <span className="text-[11px] uppercase tracking-[0.08em] font-semibold text-[#6B7280] dark:text-[#8C8E96] block">
+              Wallet &amp; Accounts
             </span>
-            <h3 className="text-xl font-bold tracking-[-0.03em] text-[#1D1D1F] dark:text-white">Connected Cards, Banks & Budgets</h3>
+            <h3 className="text-lg font-semibold tracking-[-0.02em] text-[#0E0E11] dark:text-white">
+              Connected Cards, Banks &amp; Budgets
+            </h3>
           </div>
-          {onOpenAddBudget && (
-            <button
-              onClick={onOpenAddBudget}
-              className="px-3.5 py-1.5 rounded-full text-xs font-semibold bg-white hover:bg-[#F2F2F7] dark:bg-white/10 dark:hover:bg-white/15 text-[#1D1D1F] dark:text-white border border-black/[0.06] dark:border-white/10 shadow-sm transition flex items-center gap-1.5 active:scale-[0.98]"
-            >
-              <Plus className="w-3.5 h-3.5" /> Add Account
-            </button>
-          )}
+          <div className="flex items-center gap-2">
+            {onNavigateBudgets && (
+              <button
+                type="button"
+                onClick={onNavigateBudgets}
+                className="px-3.5 py-1.5 rounded-full text-xs font-medium border border-black/[0.14] dark:border-white/[0.16] text-[#0E0E11] dark:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.07] transition cursor-pointer"
+              >
+                Manage All
+              </button>
+            )}
+            {onOpenAddBudget && (
+              <button
+                type="button"
+                onClick={onOpenAddBudget}
+                className="px-3.5 py-1.5 rounded-full text-xs font-semibold bg-[#0E0E11] text-white dark:bg-[#B9CEE8] dark:text-[#0E0E11] hover:opacity-90 transition flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" /> Add Account
+              </button>
+            )}
+          </div>
         </div>
 
         {displayedWalletCards.length > 0 ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {displayedWalletCards.map((b, idx) => {
               const isCredit = b.accountType === 'credit_card';
               const isLoan = b.accountType === 'loan';
@@ -405,7 +799,9 @@ export default function DashboardPage({
                 ? calculateCreditCardMonthlyLimit(baseLimit, b.overdraftPercentage || 0)
                 : null;
               const limit = isCredit
-                ? (ccCalc && ccCalc.monthlyLimit > 0 ? ccCalc.monthlyLimit : baseLimit)
+                ? ccCalc && ccCalc.monthlyLimit > 0
+                  ? ccCalc.monthlyLimit
+                  : baseLimit
                 : baseLimit;
               const used = Number(b.actualUsedAmount) || 0;
               const standardSpent = isStandard
@@ -449,11 +845,24 @@ export default function DashboardPage({
                     .reduce((s, t) => s + (Number(t.amount) || 0), 0)
                 : 0;
 
+              const liquidSummary = isLiquid
+                ? calculateLiquidAccountLedgerSummary(b, fullLedgerTransactions)
+                : null;
+              const liquidPendingHold =
+                (liquidSummary?.pendingOutflows || 0) - (liquidSummary?.pendingInflows || 0);
+
+              const liquidClearedBalance = isLiquid
+                ? Number(((Number(b.accountBalance) || 0) + liquidPendingHold).toFixed(2))
+                : 0;
+
               const cutoffDay = isCredit ? parseDayOfMonth(b.cutoffDate) : null;
               const dueDay = isCredit ? parseDayOfMonth(b.dueDate) : null;
               const cycleKey =
                 isCredit && cutoffDay
-                  ? selectedMonth && selectedMonth !== 'All' && /^\d{4}-\d{2}$/.test(selectedMonth)
+                  ? selectedMonth &&
+                    selectedMonth !== 'All' &&
+                    selectedMonth !== currentCalendarMonth &&
+                    /^\d{4}-\d{2}$/.test(selectedMonth)
                     ? selectedMonth
                     : getActiveCreditCardCycleKey(cutoffDay)
                   : '';
@@ -461,53 +870,16 @@ export default function DashboardPage({
                 isCredit && cutoffDay && cycleKey
                   ? getCreditCardCycleForMonth(cutoffDay, dueDay, cycleKey)
                   : null;
-              const cardCycleCharges =
-                isCredit && cycleInfo
-                  ? fullLedgerTransactions
-                      .filter(t => {
-                        if (t.emailOutcome === 'declined') return false;
-                        const belongs =
-                          t.budgetId === b.id ||
-                          (!t.budgetId &&
-                            (t.category || '').trim().toLowerCase() === accountCatLower);
-                        if (!belongs) return false;
-                        const isCharge =
-                          (!t.isTransfer && t.type === 'expense' && !t.isLoanPayment) ||
-                          (Boolean(t.isTransfer) && t.budgetId === b.id);
-                        if (!isCharge) return false;
-                        return getTransactionCreditCardCycleKey(t.date, cutoffDay, t.statementCycle) === cycleInfo.cycleKey;
-                      })
-                      .reduce((s, t) => s + (Number(t.amount) || 0), 0)
-                  : 0;
-
-              let cardAllTimeNet = 0;
-              let cardAllTimeChargesCount = 0;
-              if (isCredit) {
-                let cCharges = 0;
-                let cPays = 0;
-                fullLedgerTransactions.forEach(t => {
-                  if (t.emailOutcome === 'declined') return;
-                  const amt = Math.abs(Number(t.amount) || 0);
-                  if (t.isTransfer) {
-                    if (t.budgetId === b.id) {
-                      cCharges += amt;
-                      cardAllTimeChargesCount += 1;
-                    }
-                    if (t.transferToBudgetId === b.id) cPays += amt;
-                  } else {
-                    const belongs =
-                      t.budgetId === b.id ||
-                      (!t.budgetId && (t.category || '').trim().toLowerCase() === accountCatLower);
-                    if (!belongs) return;
-                    if (t.isLoanPayment || t.type === 'income') cPays += amt;
-                    else {
-                      cCharges += amt;
-                      cardAllTimeChargesCount += 1;
-                    }
-                  }
-                });
-                cardAllTimeNet = Math.max(0, Number((cCharges - cPays).toFixed(2)));
-              }
+              const ccSummary = isCredit
+                ? calculateCreditCardCycleSummary(b, cycleInfo, fullLedgerTransactions)
+                : null;
+              const cardCycleCharges = ccSummary?.cycleChargesTotal ?? 0;
+              const cardPriorUnpaid = ccSummary?.priorUnpaidRemaining ?? 0;
+              const cardWindowPayments = ccSummary?.paymentsMadeInWindowTotal ?? 0;
+              const cardAllTimeNet = ccSummary?.allTimeLedgerNetDebt ?? 0;
+              const cardAllTimeChargesCount = ccSummary?.allTimeChargesCount ?? 0;
+              const cardUntrackedPrior = ccSummary?.untrackedPriorDebt ?? 0;
+              const cardUnregisteredShortfall = ccSummary?.unregisteredFirstCycleShortfall ?? 0;
 
               const installmentSummary = isCredit
                 ? calculateCardInstallmentsSummary(b.installments)
@@ -521,54 +893,29 @@ export default function DashboardPage({
                 ? Math.max(0, limit - used - installmentSummary.remainingCommittedTotal)
                 : 0;
 
-              const utilization = isCredit && limit > 0
-                ? Math.min(100, Math.round(((used + installmentSummary.remainingCommittedTotal) / limit) * 100))
-                : isStandard && limit > 0
-                ? Math.min(100, Math.round((standardSpent / limit) * 100))
-                : 0;
+              const utilization =
+                isCredit && limit > 0
+                  ? Math.min(100, Math.round(((used + installmentSummary.remainingCommittedTotal) / limit) * 100))
+                  : isStandard && limit > 0
+                  ? Math.min(100, Math.round((standardSpent / limit) * 100))
+                  : 0;
 
-              const cardGradient =
+              const borderAlertClass =
                 isCredit && softCapEval.level === 'critical'
-                  ? 'from-[#FFF5F5] via-[#FFEBEB] to-[#FFE0DE] dark:from-[#3A1718] dark:via-[#261112] dark:to-[#180B0C]'
+                  ? 'border-rose-500/45'
                   : isCredit && softCapEval.level === 'warning'
-                  ? 'from-[#FFFBF2] via-[#FFF4E0] to-[#FFECD0] dark:from-[#382913] dark:via-[#251B0E] dark:to-[#171109]'
-                  : isCredit
-                  ? 'from-[#FFFFFF] via-[#FBFBFD] to-[#F2F2F7] dark:from-[#2A2B2E] dark:via-[#1E1F22] dark:to-[#121315]'
-                  : isLoan
-                  ? 'from-[#FFFFFF] via-[#F9F5FF] to-[#F1E8FE] dark:from-[#241E2F] dark:via-[#1B1624] dark:to-[#121018]'
-                  : isBank
-                  ? 'from-[#FFFFFF] via-[#F3F8FF] to-[#E6F0FF] dark:from-[#172535] dark:via-[#111C28] dark:to-[#0A121A]'
-                  : 'from-[#FFFFFF] via-[#F3FBF6] to-[#E7F7ED] dark:from-[#1D2B26] dark:via-[#14201C] dark:to-[#0B1310]';
-
-              const cardBorderClass =
-                isCredit && softCapEval.level === 'critical'
-                  ? 'border-[#FF3B30]/45'
-                  : isCredit && softCapEval.level === 'warning'
-                  ? 'border-[#FF9F0A]/45'
-                  : 'border-black/[0.05] dark:border-white/10';
-
-              const accentColor =
-                isCredit && softCapEval.level === 'critical'
-                  ? '#FF3B30'
-                  : isCredit && softCapEval.level === 'warning'
-                  ? '#FF9F0A'
-                  : isCredit
-                  ? '#FF9F0A'
-                  : isLoan
-                  ? '#AF52DE'
-                  : isBank
-                  ? '#0071E3'
-                  : '#34C759';
+                  ? 'border-amber-500/45'
+                  : '';
 
               return (
                 <div
                   key={b.id || idx}
                   onClick={() => onNavigateBudgets && onNavigateBudgets()}
-                  className={`bg-gradient-to-br ${cardGradient} border ${cardBorderClass} rounded-[22px] p-6 shadow-[0_4px_24px_rgba(0,0,0,0.04)] dark:shadow-xl relative overflow-hidden flex flex-col justify-between space-y-4 transition hover:scale-[1.015] duration-300 cursor-pointer`}
+                  className={`bento-card p-6 flex flex-col justify-between space-y-4 hover:border-black/20 dark:hover:border-white/20 transition cursor-pointer ${borderAlertClass}`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <span className="text-[11px] uppercase tracking-wider font-semibold text-[#86868B] block">
+                      <span className="text-[11px] uppercase tracking-[0.06em] font-semibold text-[#6B7280] dark:text-[#8C8E96] block">
                         {isCredit
                           ? 'Credit Card'
                           : isLoan
@@ -579,107 +926,146 @@ export default function DashboardPage({
                           ? 'Debit Account'
                           : 'Budget Envelope'}
                       </span>
-                      <h4 className="text-lg font-bold text-[#1D1D1F] dark:text-white tracking-tight mt-0.5 truncate">
+                      <h4 className="text-base font-semibold text-[#0E0E11] dark:text-white tracking-tight mt-0.5 truncate">
                         {b.name || b.category}
                       </h4>
                     </div>
-                    <div className="w-10 h-10 rounded-2xl bg-black/[0.04] dark:bg-white/10 flex items-center justify-center shrink-0">
+                    <div className="w-9 h-9 rounded-xl bg-black/[0.04] dark:bg-white/[0.06] border border-black/[0.05] dark:border-white/[0.08] flex items-center justify-center shrink-0">
                       {isCredit ? (
                         <CreditCard
-                          className={`w-5 h-5 ${
-                            softCapEval.level === 'critical' ? 'text-[#FF3B30]' : 'text-[#FF9F0A]'
+                          className={`w-4 h-4 ${
+                            softCapEval.level === 'critical'
+                              ? 'text-rose-500'
+                              : softCapEval.level === 'warning'
+                              ? 'text-amber-500'
+                              : 'text-[#0E0E11] dark:text-[#ECC7EC]'
                           }`}
                         />
                       ) : isLoan ? (
-                        <Building2 className="w-5 h-5 text-[#AF52DE]" />
+                        <Building2 className="w-4 h-4 text-[#0E0E11] dark:text-[#ECC7EC]" />
                       ) : (
-                        <Wallet className="w-5 h-5 text-[#0071E3]" />
+                        <Wallet className="w-4 h-4 text-[#0E0E11] dark:text-[#B9CEE8]" />
                       )}
                     </div>
                   </div>
 
                   <div className="space-y-1.5">
-                    <span className="text-[11px] text-[#86868B] block">
+                    <span className="text-[11px] text-[#6B7280] dark:text-[#8C8E96] block">
                       {isCredit || isLoan
                         ? 'Current Balance Used'
                         : isStandard
                         ? 'Monthly Spent'
                         : 'Available Balance'}
                     </span>
-                    <div className="text-2xl font-extrabold text-[#1D1D1F] dark:text-white tabular-nums tracking-tight">
+                    <div className="text-2xl font-semibold text-[#0E0E11] dark:text-white font-mono-num tracking-tight">
                       {formatAmt(isCredit || isLoan ? used : isStandard ? standardSpent : Number(b.accountBalance) || 0)}
                     </div>
+
                     {isLiquid && (
-                      <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-[#6E6E73] dark:text-zinc-300 tabular-nums pt-0.5">
-                        <span className="text-[#248A3D] dark:text-[#34C759]">+{formatAmt(liquidInflows)}</span>
-                        <span className="text-[#D70015] dark:text-[#FF3B30]">-{formatAmt(liquidOutflows)}</span>
-                        <span className="font-semibold text-[#1D1D1F] dark:text-white">
-                          Net {liquidInflows - liquidOutflows >= 0 ? '+' : '-'}{formatAmt(Math.abs(liquidInflows - liquidOutflows))}
-                        </span>
+                      <div className="space-y-1 pt-0.5">
+                        <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-[#6B7280] dark:text-[#8C8E96] tabular-nums">
+                          <span className="text-emerald-600 dark:text-emerald-400">+{formatAmt(liquidInflows)}</span>
+                          <span className="text-rose-600 dark:text-rose-400">-{formatAmt(liquidOutflows)}</span>
+                          <span className="font-semibold text-[#0E0E11] dark:text-white">
+                            Net {liquidInflows - liquidOutflows >= 0 ? '+' : '-'}{formatAmt(Math.abs(liquidInflows - liquidOutflows))}
+                          </span>
+                        </div>
+                        {Math.abs(liquidPendingHold) > 0.01 && (
+                          <div className="text-[10px] text-amber-600 dark:text-amber-400 tabular-nums">
+                            Flotante en tránsito: {liquidPendingHold > 0 ? `-${formatAmt(liquidPendingHold)}` : `+${formatAmt(Math.abs(liquidPendingHold))}`} · Contable: {formatAmt(liquidClearedBalance)}
+                          </div>
+                        )}
                       </div>
                     )}
+
                     {isCredit && cycleInfo && (
-                      <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-[#6E6E73] dark:text-zinc-300 tabular-nums pt-0.5">
-                        <span>
-                          Ciclo {cycleInfo.periodLabel}: <strong className="text-[#1D1D1F] dark:text-white">{formatAmt(cardCycleCharges)}</strong>
-                        </span>
-                        <span className="text-[10px] text-[#B25000] dark:text-[#FF9F0A] font-medium">
-                          Corte {formatShortIsoDate(cycleInfo.cutoffDate)}
-                          {cycleInfo.dueDate ? ` • Pago ${formatShortIsoDate(cycleInfo.dueDate)}` : ''}
-                        </span>
+                      <div className="space-y-0.5 pt-0.5">
+                        <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-[#6B7280] dark:text-[#8C8E96] tabular-nums">
+                          <span>
+                            Ciclo {cycleInfo.periodLabel}:{' '}
+                            <strong className="text-[#0E0E11] dark:text-white">{formatAmt(cardCycleCharges)}</strong>
+                          </span>
+                          <span className="text-[10px]">
+                            Corte {formatShortIsoDate(cycleInfo.cutoffDate)}
+                            {cycleInfo.dueDate ? ` · Pago ${formatShortIsoDate(cycleInfo.dueDate)}` : ''}
+                          </span>
+                        </div>
+                        {(cardPriorUnpaid > 0 || cardWindowPayments > 0) && (
+                          <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] tabular-nums">
+                            <span className={cardPriorUnpaid > 0 ? 'text-amber-600 dark:text-amber-400 font-medium' : 'text-emerald-600 dark:text-emerald-400'}>
+                              {cardPriorUnpaid > 0 ? `Ant. sin pagar: ${formatAmt(cardPriorUnpaid)}` : 'Ciclo ant. saldado'}
+                            </span>
+                            {cardWindowPayments > 0 && (
+                              <span className="text-emerald-600 dark:text-emerald-400">
+                                Pagos (→ ant.): {formatAmt(cardWindowPayments)}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
                     )}
+
                     {isCredit && softCapEval.hasSoftCap && (
-                      <div className="flex items-center justify-between gap-2 text-[10px] font-semibold tabular-nums">
+                      <div className="flex items-center justify-between gap-2 text-[10px] font-medium tabular-nums pt-0.5">
                         <span
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border ${
+                          className={`inline-flex items-center gap-1 ${
                             softCapEval.level === 'critical'
-                              ? 'bg-[#FF3B30]/15 text-[#D70015] dark:text-[#FF3B30] border-[#FF3B30]/35'
+                              ? 'text-rose-600 dark:text-rose-400 font-semibold'
                               : softCapEval.level === 'warning'
-                              ? 'bg-[#FF9F0A]/15 text-[#B25000] dark:text-[#FF9F0A] border-[#FF9F0A]/35'
-                              : 'bg-[#34C759]/12 text-[#248A3D] dark:text-[#34C759] border-[#34C759]/25'
+                              ? 'text-amber-600 dark:text-amber-400 font-semibold'
+                              : 'text-emerald-600 dark:text-emerald-400'
                           }`}
                         >
                           {softCapEval.level !== 'safe' && <AlertTriangle className="w-3 h-3" />}
                           {softCapEval.label}
                         </span>
-                        <span className="text-[#86868B]">Tope: {formatAmt(softCapEval.softCap)}</span>
+                        <span className="text-[#6B7280] dark:text-[#8C8E96]">Tope: {formatAmt(softCapEval.softCap)}</span>
                       </div>
                     )}
+
                     {isCredit && goldenRule && (
-                      <div
-                        className={`text-[10px] font-semibold px-2.5 py-1 rounded-xl border leading-snug ${
-                          goldenRule.status === 'good'
-                            ? 'bg-[#34C759]/10 text-[#248A3D] dark:text-[#34C759] border-[#34C759]/25'
-                            : goldenRule.status === 'avoid'
-                            ? 'bg-[#FF3B30]/10 text-[#D70015] dark:text-[#FF3B30] border-[#FF3B30]/25'
-                            : 'bg-black/[0.03] dark:bg-white/5 text-[#6E6E73] dark:text-zinc-300 border-black/[0.05] dark:border-white/10'
-                        }`}
-                      >
+                      <div className="text-[10px] text-[#6B7280] dark:text-[#8C8E96] leading-snug pt-0.5">
                         {goldenRule.headline}
                       </div>
                     )}
+
                     {isCredit && installmentSummary.activeCount > 0 && (
-                      <div className="text-[10px] text-[#8944AB] dark:text-purple-300 tabular-nums flex items-center justify-between gap-2">
+                      <div className="text-[10px] text-[#6B7280] dark:text-[#ECC7EC] tabular-nums flex items-center justify-between gap-2">
                         <span>
                           Diferidos ({installmentSummary.activeCount}): {formatAmt(installmentSummary.monthlyQuotaTotal)}/mes
                         </span>
                         <span>Comprometido: {formatAmt(installmentSummary.remainingCommittedTotal)}</span>
                       </div>
                     )}
-                    {isCredit && used > 0 && cardCycleCharges === 0 && (
-                      <span className="text-[10px] text-[#86868B] block">
+
+                    {isCredit && cardUnregisteredShortfall > 0 && (ccSummary?.openingDebt || 0) <= 0.01 ? (
+                      <span className="text-[10px] text-amber-600 dark:text-amber-400 block">
+                        Ciclo inicial sin cargos (+{formatAmt(cardUnregisteredShortfall)}) · ajustar en Accounts
+                      </span>
+                    ) : isCredit && cardUntrackedPrior > 0 ? (
+                      <span className="text-[10px] text-amber-600 dark:text-amber-400 block">
+                        Inicial sin fijar ({formatAmt(cardUntrackedPrior)}) · fijar en Accounts
+                      </span>
+                    ) : isCredit && used > 0 && cardCycleCharges === 0 ? (
+                      <span className="text-[10px] text-[#6B7280] dark:text-[#8C8E96] block">
                         {cardAllTimeChargesCount > 0 && cardAllTimeNet > 0
                           ? 'Balance carried from prior cycles'
-                          : 'Opening balance (0 charges in ledger — sync in Budgets)'}
+                          : 'Opening balance · sync in Accounts'}
                       </span>
-                    )}
+                    ) : null}
+
                     {(isCredit || isStandard) && limit > 0 && (
-                      <div className="flex items-center justify-between text-[11px] text-[#86868B] tabular-nums pt-0.5">
+                      <div className="flex items-center justify-between text-[11px] text-[#6B7280] dark:text-[#8C8E96] tabular-nums pt-0.5">
                         <span>
                           {isCredit ? `Disp: ${formatAmt(remainingCardLimit)}` : `Limit: ${formatAmt(limit)}`}
                         </span>
-                        <span className={utilization > 80 ? 'text-[#D70015] dark:text-[#FF3B30] font-semibold' : 'text-[#6E6E73] dark:text-zinc-300'}>
+                        <span
+                          className={
+                            utilization > 80
+                              ? 'text-rose-600 dark:text-rose-400 font-semibold'
+                              : 'text-[#0E0E11] dark:text-white font-medium'
+                          }
+                        >
                           {utilization}% used
                         </span>
                       </div>
@@ -687,17 +1073,19 @@ export default function DashboardPage({
                   </div>
 
                   {(isCredit || isStandard) && limit > 0 && (
-                    <div className="h-1.5 w-full bg-black/[0.08] dark:bg-white/10 rounded-full overflow-hidden">
+                    <div className="h-[3px] w-full bg-black/[0.08] dark:bg-white/[0.1] rounded-full overflow-hidden">
                       <div
                         className="h-full rounded-full transition-all duration-500"
                         style={{
                           width: `${utilization}%`,
                           backgroundColor:
                             softCapEval.level === 'critical' || utilization > 80
-                              ? '#FF3B30'
+                              ? '#F43F5E'
                               : softCapEval.level === 'warning'
-                              ? '#FF9F0A'
-                              : accentColor
+                              ? '#F59E0B'
+                              : isCredit
+                              ? '#ECC7EC'
+                              : '#B9CEE8'
                         }}
                       />
                     </div>
@@ -707,17 +1095,17 @@ export default function DashboardPage({
             })}
           </div>
         ) : (
-          <div className="bg-white dark:bg-[#1C1C1E] border border-black/[0.04] dark:border-white/10 rounded-[22px] p-10 text-center space-y-3 shadow-[0_4px_24px_rgba(0,0,0,0.04)] dark:shadow-none">
-            <Wallet className="w-8 h-8 text-[#86868B] mx-auto opacity-60" />
-            <h4 className="text-sm font-semibold text-[#1D1D1F] dark:text-white">No Accounts or Budgets Yet</h4>
-            <p className="text-xs text-[#86868B] max-w-md mx-auto">
+          <div className="bento-card p-10 text-center space-y-3">
+            <Wallet className="w-8 h-8 text-[#6B7280] dark:text-[#8C8E96] mx-auto opacity-60" />
+            <h4 className="text-sm font-semibold text-[#0E0E11] dark:text-white">No Accounts or Budgets Yet</h4>
+            <p className="text-xs text-[#6B7280] dark:text-[#8C8E96] max-w-md mx-auto">
               Add your bank accounts, credit cards, loans, or monthly category budgets to view live balances and utilization here.
             </p>
             {onOpenAddBudget && (
               <button
                 type="button"
                 onClick={onOpenAddBudget}
-                className="px-4 py-2 rounded-full text-xs font-semibold bg-[#0071E3] hover:bg-[#0077ED] text-white transition active:scale-[0.98]"
+                className="px-4 py-2 rounded-full text-xs font-semibold bg-[#0E0E11] text-white dark:bg-[#B9CEE8] dark:text-[#0E0E11] transition cursor-pointer"
               >
                 Create First Account / Budget
               </button>
@@ -726,184 +1114,125 @@ export default function DashboardPage({
         )}
       </section>
 
-      {/* 3. CHARTS & SPENDING BREAKDOWN */}
-      <section className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 bg-white dark:bg-[#1C1C1E] border border-black/[0.04] dark:border-white/10 rounded-3xl p-6 shadow-[0_4px_24px_rgba(0,0,0,0.04)] dark:shadow-xl space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <span className="text-[11px] uppercase tracking-wider font-semibold text-[#86868B] block">
-                TIMELINE ANALYTICS
-              </span>
-              <h4 className="text-lg font-bold text-[#1D1D1F] dark:text-white tracking-tight">Financial Flow Dynamics</h4>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <div className="flex p-1 bg-[#F2F2F7] dark:bg-[#2C2C2E] rounded-full border border-black/[0.04] dark:border-white/5">
-                {(['Cashflow', 'Expense', 'Income'] as const).map(mode => (
-                  <button
-                    key={mode}
-                    onClick={() => setChartMode(mode)}
-                    className={`px-3 py-1 text-xs font-semibold rounded-full transition ${
-                      chartMode === mode ? 'bg-[#0071E3] text-white shadow-sm' : 'text-[#6E6E73] dark:text-[#86868B] hover:text-[#1D1D1F] dark:hover:text-white'
-                    }`}
-                  >
-                    {mode}
-                  </button>
-                ))}
-              </div>
-
-              <button
-                onClick={() => onOpenAddTx('expense')}
-                className="px-3.5 py-1.5 rounded-full text-xs font-semibold bg-[#0071E3] hover:bg-[#0077ED] text-white transition flex items-center gap-1 active:scale-[0.98]"
-              >
-                <Plus className="w-3.5 h-3.5" /> New
-              </button>
-            </div>
+      {/* 3. FINANCIAL FLOW DYNAMICS */}
+      <section className="bento-card p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <span className="text-[11px] uppercase tracking-[0.08em] font-semibold text-[#6B7280] dark:text-[#8C8E96] block">
+              Timeline Analytics
+            </span>
+            <h4 className="text-lg font-semibold text-[#0E0E11] dark:text-white tracking-tight">
+              Financial Flow Dynamics
+            </h4>
           </div>
 
-          <div className="h-64 w-full pt-2">
-            {convertedChartData.length > 0 ? (
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={convertedChartData} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
-                  <defs>
-                    <linearGradient id="appleBlueGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#0071E3" stopOpacity={0.32} />
-                      <stop offset="95%" stopColor="#0071E3" stopOpacity={0.0} />
-                    </linearGradient>
-                    <linearGradient id="appleGreenGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#34C759" stopOpacity={0.32} />
-                      <stop offset="95%" stopColor="#34C759" stopOpacity={0.0} />
-                    </linearGradient>
-                    <linearGradient id="appleRedGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#FF3B30" stopOpacity={0.32} />
-                      <stop offset="95%" stopColor="#FF3B30" stopOpacity={0.0} />
-                    </linearGradient>
-                  </defs>
-                  <XAxis dataKey="name" stroke="#86868B" fontSize={11} tickLine={false} axisLine={false} />
-                  <YAxis stroke="#86868B" fontSize={11} tickLine={false} axisLine={false} />
-                  <Tooltip content={<CustomChartTooltip displaySymbol={displaySymbol} />} />
-                  {chartMode === 'Cashflow' ? (
-                    <>
-                      <Area
-                        type="monotone"
-                        dataKey="income"
-                        name="Income"
-                        stroke="#34C759"
-                        strokeWidth={2}
-                        fillOpacity={1}
-                        fill="url(#appleGreenGrad)"
-                      />
-                      <Area
-                        type="monotone"
-                        dataKey="expense"
-                        name="Expense"
-                        stroke="#0071E3"
-                        strokeWidth={2}
-                        fillOpacity={1}
-                        fill="url(#appleBlueGrad)"
-                      />
-                    </>
-                  ) : chartMode === 'Expense' ? (
-                    <Area
-                      type="monotone"
-                      dataKey="expense"
-                      name="Expense"
-                      stroke="#FF3B30"
-                      strokeWidth={2}
-                      fillOpacity={1}
-                      fill="url(#appleRedGrad)"
-                    />
-                  ) : (
+          <div className="flex items-center gap-2">
+            <div className="flex p-1 bg-black/[0.04] dark:bg-white/[0.06] rounded-full border border-black/[0.06] dark:border-white/[0.08]">
+              {(['Cashflow', 'Expense', 'Income'] as const).map(mode => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setChartMode(mode)}
+                  className={`px-3 py-1 text-xs font-medium rounded-full transition cursor-pointer ${
+                    chartMode === mode
+                      ? 'bg-[#0E0E11] text-white dark:bg-[#B9CEE8] dark:text-[#0E0E11] font-semibold'
+                      : 'text-[#6B7280] dark:text-[#8C8E96] hover:text-[#0E0E11] dark:hover:text-white'
+                  }`}
+                >
+                  {mode}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onOpenAddTx('expense')}
+              className="px-3.5 py-1.5 rounded-full text-xs font-medium border border-black/[0.14] dark:border-white/[0.18] text-[#0E0E11] dark:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.08] transition flex items-center gap-1 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" /> Record
+            </button>
+          </div>
+        </div>
+
+        <div className="h-64 w-full pt-2">
+          {convertedChartData.length > 0 ? (
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={convertedChartData} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
+                <defs>
+                  <linearGradient id="periwinkleFlowGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#B9CEE8" stopOpacity={0.35} />
+                    <stop offset="95%" stopColor="#B9CEE8" stopOpacity={0.0} />
+                  </linearGradient>
+                  <linearGradient id="blushFlowGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#ECC7EC" stopOpacity={0.32} />
+                    <stop offset="95%" stopColor="#ECC7EC" stopOpacity={0.0} />
+                  </linearGradient>
+                </defs>
+                <XAxis dataKey="name" stroke="#8C8E96" fontSize={11} tickLine={false} axisLine={false} />
+                <YAxis stroke="#8C8E96" fontSize={11} tickLine={false} axisLine={false} />
+                <Tooltip content={<CustomChartTooltip displaySymbol={displaySymbol} />} />
+                {chartMode === 'Cashflow' ? (
+                  <>
                     <Area
                       type="monotone"
                       dataKey="income"
                       name="Income"
-                      stroke="#34C759"
+                      stroke="#B9CEE8"
                       strokeWidth={2}
                       fillOpacity={1}
-                      fill="url(#appleGreenGrad)"
+                      fill="url(#periwinkleFlowGrad)"
                     />
-                  )}
-                </AreaChart>
-              </ResponsiveContainer>
-            ) : (
-              <div className="h-full flex items-center justify-center text-xs text-[#86868B]">
-                Record transactions to visualize your monthly cashflow dynamics.
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Category Donut */}
-        <div className="bg-white dark:bg-[#1C1C1E] border border-black/[0.04] dark:border-white/10 rounded-3xl p-6 shadow-[0_4px_24px_rgba(0,0,0,0.04)] dark:shadow-xl space-y-4 flex flex-col justify-between">
-          <div>
-            <span className="text-[11px] uppercase tracking-wider font-semibold text-[#86868B] block">
-              SPENDING BREAKDOWN
-            </span>
-            <h4 className="text-lg font-bold text-[#1D1D1F] dark:text-white tracking-tight">Top Spending Categories</h4>
-          </div>
-
-          <div className="h-48 w-full relative flex items-center justify-center">
-            {categoryData.length > 0 ? (
-              <>
-                <ResponsiveContainer width="100%" height="100%">
-                  <RechartsPie>
-                    <Pie
-                      data={categoryData}
-                      dataKey="value"
-                      nameKey="name"
-                      cx="50%"
-                      cy="50%"
-                      innerRadius={55}
-                      outerRadius={75}
-                      paddingAngle={3}
-                      stroke="none"
-                    >
-                      {categoryData.map((_, index) => (
-                        <Cell key={`cell-${index}`} fill={APPLE_PALETTE[index % APPLE_PALETTE.length]} />
-                      ))}
-                    </Pie>
-                  </RechartsPie>
-                </ResponsiveContainer>
-                <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                  <span className="text-[10px] uppercase font-semibold text-[#86868B]">Top Category</span>
-                  <span className="text-xs font-bold text-[#1D1D1F] dark:text-white max-w-[90px] truncate text-center">
-                    {categoryData[0]?.name || 'None'}
-                  </span>
-                </div>
-              </>
-            ) : (
-              <div className="text-xs text-[#86868B] text-center">No expenses recorded for this period.</div>
-            )}
-          </div>
-
-          <div className="space-y-1.5 pt-2 border-t border-black/[0.06] dark:border-white/10">
-            {categoryData.slice(0, 4).map((cat, idx) => (
-              <div key={cat.name} className="flex items-center justify-between text-xs">
-                <span className="flex items-center gap-2 text-[#6E6E73] dark:text-zinc-300">
-                  <span
-                    className="w-2.5 h-2.5 rounded-full shrink-0"
-                    style={{ backgroundColor: APPLE_PALETTE[idx % APPLE_PALETTE.length] }}
+                    <Area
+                      type="monotone"
+                      dataKey="expense"
+                      name="Expense"
+                      stroke="#ECC7EC"
+                      strokeWidth={2}
+                      fillOpacity={1}
+                      fill="url(#blushFlowGrad)"
+                    />
+                  </>
+                ) : chartMode === 'Expense' ? (
+                  <Area
+                    type="monotone"
+                    dataKey="expense"
+                    name="Expense"
+                    stroke="#ECC7EC"
+                    strokeWidth={2}
+                    fillOpacity={1}
+                    fill="url(#blushFlowGrad)"
                   />
-                  <span className="truncate max-w-[130px]">{cat.name}</span>
-                </span>
-                <span className="font-semibold text-[#1D1D1F] dark:text-white tabular-nums">
-                  {cat.percent.toFixed(1)}%
-                </span>
-              </div>
-            ))}
-          </div>
+                ) : (
+                  <Area
+                    type="monotone"
+                    dataKey="income"
+                    name="Income"
+                    stroke="#B9CEE8"
+                    strokeWidth={2}
+                    fillOpacity={1}
+                    fill="url(#periwinkleFlowGrad)"
+                  />
+                )}
+              </AreaChart>
+            </ResponsiveContainer>
+          ) : (
+            <div className="h-full flex items-center justify-center text-xs text-[#6B7280] dark:text-[#8C8E96]">
+              Record transactions to visualize your monthly cashflow dynamics.
+            </div>
+          )}
         </div>
       </section>
 
-      {/* 5. GROUPED INSET LIST (iOS Settings / Apple Card Activity Style) */}
-      <section className="space-y-4">
+      {/* 4. GROUPED ACTIVITY FEED */}
+      <section ref={feedSectionRef} className="space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <span className="text-[12px] uppercase tracking-[0.04em] font-semibold text-[#86868B] block">
-              RECENT ACTIVITY & RECONCILIATION
+            <span className="text-[11px] uppercase tracking-[0.08em] font-semibold text-[#6B7280] dark:text-[#8C8E96] block">
+              Recent Activity &amp; Reconciliation
             </span>
-            <h3 className="text-xl font-bold tracking-[-0.03em] text-[#1D1D1F] dark:text-white">Activity Feed</h3>
+            <h3 className="text-lg font-semibold tracking-[-0.02em] text-[#0E0E11] dark:text-white">
+              Activity Feed
+            </h3>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -912,15 +1241,17 @@ export default function DashboardPage({
               placeholder="Search merchant, category..."
               value={feedSearch}
               onChange={e => setFeedSearch(e.target.value)}
-              className="bg-white dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/10 rounded-full px-3.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3] w-48 shadow-sm"
+              className="bg-white dark:bg-[#17171A] border border-black/[0.08] dark:border-white/[0.1] rounded-full px-3.5 py-1.5 text-xs text-[#0E0E11] dark:text-white placeholder:text-[#6B7280] dark:placeholder:text-[#8C8E96] focus:outline-none focus:border-black/30 dark:focus:border-[#B9CEE8] w-48"
             />
 
-            <div className="flex p-0.5 bg-[#E5E5EA]/70 dark:bg-[#2C2C2E] rounded-full border border-black/[0.04] dark:border-white/5">
+            <div className="flex p-0.5 bg-black/[0.04] dark:bg-[#17171A] rounded-full border border-black/[0.06] dark:border-white/[0.08]">
               <button
                 type="button"
                 onClick={() => setFeedStatusFilter('all')}
-                className={`py-1 px-3 rounded-full text-xs font-semibold transition ${
-                  feedStatusFilter === 'all' ? 'bg-[#0071E3] text-white shadow-sm' : 'text-[#6E6E73] dark:text-[#86868B] hover:text-[#1D1D1F] dark:hover:text-white'
+                className={`py-1 px-3 rounded-full text-xs font-medium transition cursor-pointer ${
+                  feedStatusFilter === 'all'
+                    ? 'bg-[#0E0E11] text-white dark:bg-[#B9CEE8] dark:text-[#0E0E11] font-semibold'
+                    : 'text-[#6B7280] dark:text-[#8C8E96] hover:text-[#0E0E11] dark:hover:text-white'
                 }`}
               >
                 All
@@ -928,10 +1259,10 @@ export default function DashboardPage({
               <button
                 type="button"
                 onClick={() => setFeedStatusFilter('pending')}
-                className={`py-1 px-3 rounded-full text-xs font-semibold transition ${
+                className={`py-1 px-3 rounded-full text-xs font-medium transition cursor-pointer ${
                   feedStatusFilter === 'pending'
-                    ? 'bg-[#FF9F0A] text-black shadow-sm'
-                    : 'text-[#6E6E73] dark:text-[#86868B] hover:text-[#1D1D1F] dark:hover:text-white'
+                    ? 'bg-[#ECC7EC] text-[#0E0E11] font-semibold'
+                    : 'text-[#6B7280] dark:text-[#8C8E96] hover:text-[#0E0E11] dark:hover:text-white'
                 }`}
               >
                 Flotantes
@@ -939,10 +1270,10 @@ export default function DashboardPage({
               <button
                 type="button"
                 onClick={() => setFeedStatusFilter('cleared')}
-                className={`py-1 px-3 rounded-full text-xs font-semibold transition ${
+                className={`py-1 px-3 rounded-full text-xs font-medium transition cursor-pointer ${
                   feedStatusFilter === 'cleared'
-                    ? 'bg-[#34C759] text-black shadow-sm'
-                    : 'text-[#6E6E73] dark:text-[#86868B] hover:text-[#1D1D1F] dark:hover:text-white'
+                    ? 'bg-[#B9CEE8] text-[#0E0E11] font-semibold'
+                    : 'text-[#6B7280] dark:text-[#8C8E96] hover:text-[#0E0E11] dark:hover:text-white'
                 }`}
               >
                 Cleared
@@ -951,10 +1282,9 @@ export default function DashboardPage({
           </div>
         </div>
 
-        {/* Grouped Inset Container */}
-        <div className="bg-white dark:bg-[#1C1C1E] border border-black/[0.04] dark:border-white/10 rounded-[20px] overflow-hidden shadow-[0_4px_24px_rgba(0,0,0,0.04)] dark:shadow-2xl">
+        <div className="bento-card overflow-hidden">
           {filteredFeed.length > 0 ? (
-            <div className="divide-y divide-black/[0.06] dark:divide-white/[0.06]">
+            <div className="divide-y divide-black/[0.06] dark:divide-white/[0.07]">
               {filteredFeed.slice(0, 30).map(t => {
                 const isPending = t.status === 'pending';
                 const isIncome = t.type === 'income';
@@ -973,55 +1303,57 @@ export default function DashboardPage({
                   <div
                     key={t.id}
                     onClick={() => setSelectedTxForDetail(t)}
-                    className="p-4 hover:bg-[#F5F5F7] dark:hover:bg-white/[0.03] transition flex items-center justify-between gap-4 cursor-pointer active:scale-[0.99]"
+                    className="p-4 hover:bg-black/[0.025] dark:hover:bg-white/[0.03] transition flex items-center justify-between gap-4 cursor-pointer"
                   >
                     <div className="flex items-center gap-3.5 min-w-0">
-                      <div className="w-10 h-10 rounded-[12px] bg-[#F2F2F7] dark:bg-[#2C2C2E] border border-black/[0.04] dark:border-white/5 flex items-center justify-center shrink-0">
+                      <div className="w-9 h-9 rounded-xl bg-black/[0.04] dark:bg-white/[0.06] border border-black/[0.05] dark:border-white/[0.08] flex items-center justify-center shrink-0">
                         {isIncome ? (
-                          <ArrowUpRight className="w-5 h-5 text-[#248A3D] dark:text-[#34C759]" />
+                          <ArrowUpRight className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                         ) : isPureTransfer ? (
-                          <ArrowRightLeft className="w-5 h-5 text-[#0071E3]" />
+                          <ArrowRightLeft className="w-4 h-4 text-[#0E0E11] dark:text-[#B9CEE8]" />
                         ) : (
-                          <ArrowDownRight className="w-5 h-5 text-[#D70015] dark:text-[#FF3B30]" />
+                          <ArrowDownRight className="w-4 h-4 text-rose-600 dark:text-rose-400" />
                         )}
                       </div>
 
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <h5 className="text-sm font-semibold text-[#1D1D1F] dark:text-white truncate">{displayTitle}</h5>
+                          <h5 className="text-sm font-medium text-[#0E0E11] dark:text-white truncate">
+                            {displayTitle}
+                          </h5>
                           {isPending && (
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#FF9F0A]/15 text-[#B25000] dark:text-[#FF9F0A] border border-[#FF9F0A]/30">
-                              Flotante
+                            <span className="text-[10px] font-semibold text-amber-600 dark:text-[#ECC7EC]">
+                              · Flotante
                             </span>
                           )}
                           {isDebtPay && (
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#FF3B30]/10 text-[#D70015] dark:text-[#FF453A] border border-[#FF3B30]/20">
-                              {transferToBudget?.accountType === 'loan' || matchedBudget?.accountType === 'loan' ? 'Pago Préstamo' : 'Pago Tarjeta'}
+                            <span className="text-[10px] font-semibold text-rose-600 dark:text-rose-400">
+                              · {transferToBudget?.accountType === 'loan' || matchedBudget?.accountType === 'loan' ? 'Pago Préstamo' : 'Pago Tarjeta'}
                             </span>
                           )}
                         </div>
-                        <div className="text-xs text-[#86868B] flex items-center gap-2 mt-0.5 flex-wrap">
+                        <div className="text-xs text-[#6B7280] dark:text-[#8C8E96] flex items-center gap-2 mt-0.5 flex-wrap">
                           <span className="tabular-nums">{t.date}</span>
-                          <span>•</span>
+                          <span>·</span>
                           <span>{displayCategory}</span>
                           {t.isTransfer && matchedBudget && transferToBudget ? (
                             <>
-                              <span>•</span>
-                              <span className="text-[#0071E3] dark:text-[#5AC8FA] truncate max-w-[220px] font-medium">
+                              <span>·</span>
+                              <span className="text-[#0E0E11] dark:text-[#B9CEE8] truncate max-w-[220px] font-medium">
                                 {matchedBudget.name || matchedBudget.category} → {transferToBudget.name || transferToBudget.category}
                               </span>
                             </>
                           ) : matchedBudget ? (
                             <>
-                              <span>•</span>
-                              <span className="text-[#6E6E73] dark:text-zinc-300 truncate max-w-[140px]">
+                              <span>·</span>
+                              <span className="truncate max-w-[140px]">
                                 {matchedBudget.name || matchedBudget.category}
                               </span>
                             </>
                           ) : null}
                         </div>
                         {t.emailContext && (
-                          <p className="text-[11px] text-[#6E6E73] dark:text-zinc-400 mt-0.5 truncate max-w-md">
+                          <p className="text-[11px] text-[#6B7280] dark:text-[#8C8E96] mt-0.5 truncate max-w-md">
                             {t.emailContext}
                           </p>
                         )}
@@ -1031,27 +1363,27 @@ export default function DashboardPage({
                     <div className="flex items-center gap-3 shrink-0">
                       <div className="text-right">
                         <div
-                          className={`text-base font-bold tabular-nums tracking-tight ${
+                          className={`text-sm font-semibold font-mono-num tracking-tight ${
                             isIncome
-                              ? 'text-[#248A3D] dark:text-[#34C759]'
+                              ? 'text-emerald-600 dark:text-emerald-400'
                               : isPureTransfer
-                              ? 'text-[#0071E3] dark:text-[#5AC8FA]'
-                              : 'text-[#1D1D1F] dark:text-white'
+                              ? 'text-[#0E0E11] dark:text-[#B9CEE8]'
+                              : 'text-[#0E0E11] dark:text-white'
                           }`}
                         >
                           {isPureTransfer ? '' : isIncome ? '+' : '-'} {formatAmt(t.amount)}
                         </div>
-                        <div className="text-[10px] text-[#86868B] tabular-nums flex items-center justify-end gap-1">
+                        <div className="text-[10px] text-[#6B7280] dark:text-[#8C8E96] tabular-nums flex items-center justify-end gap-1">
                           {isPending ? (
-                            'Pending alert'
+                            'Pending'
                           ) : (
                             <>
-                              <CheckCircle2 className="w-2.5 h-2.5 text-[#34C759]" /> Cleared
+                              <CheckCircle2 className="w-2.5 h-2.5 text-emerald-500" /> Cleared
                             </>
                           )}
                         </div>
                       </div>
-                      <ChevronRight className="w-4 h-4 text-[#86868B]" />
+                      <ChevronRight className="w-4 h-4 text-[#6B7280] dark:text-[#8C8E96]" />
                     </div>
                   </div>
                 );
@@ -1059,17 +1391,16 @@ export default function DashboardPage({
             </div>
           ) : (
             <div className="p-12 text-center space-y-2">
-              <CreditCard className="w-8 h-8 text-[#86868B] mx-auto opacity-40" />
-              <h5 className="text-sm font-semibold text-[#1D1D1F] dark:text-white">No transactions found</h5>
-              <p className="text-xs text-[#86868B]">
-                Add a transaction, upload a statement, or select another month filter to view activity.
+              <CreditCard className="w-8 h-8 text-[#6B7280] dark:text-[#8C8E96] mx-auto opacity-40" />
+              <h5 className="text-sm font-semibold text-[#0E0E11] dark:text-white">No transactions found</h5>
+              <p className="text-xs text-[#6B7280] dark:text-[#8C8E96]">
+                Add a transaction, import a statement, or select another month filter to view activity.
               </p>
             </div>
           )}
         </div>
       </section>
 
-      {/* 6. SLIDE-OVER DETAIL SHEET */}
       <TransactionDetailDrawer
         tx={selectedTxForDetail}
         onClose={() => setSelectedTxForDetail(null)}

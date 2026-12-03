@@ -62,6 +62,7 @@
         "monthlyQuota": { "type": "number" },
         "loanQuotas": { "type": "array" },
         "accountBalance": { "type": "number" },
+        "openingBalance": { "type": "number" },
         "cutoffDate": { "type": "string", "maxLength": 40 },
         "dueDate": { "type": "string", "maxLength": 40 },
         "order": { "type": "number" }

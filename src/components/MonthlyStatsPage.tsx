@@ -19,31 +19,28 @@ export default function MonthlyStatsPage({
   onSelectMonth
 }: MonthlyStatsPageProps) {
   return (
-    <div
-      className="space-y-6 max-w-7xl mx-auto pb-12"
-      style={{
-        fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", sans-serif'
-      }}
-    >
-      {/* Header & Segmented Quarter Filter */}
+    <div className="space-y-6 pb-12">
+      {/* Header & Quarter Filter */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <span className="text-[12px] uppercase tracking-[0.04em] font-semibold text-[#86868B] block">
-            HISTORICAL OVERVIEW
+          <span className="text-[11px] uppercase tracking-[0.08em] font-semibold text-[#6B7280] dark:text-[#8C8E96] block">
+            Historical Overview
           </span>
-          <h2 className="text-2xl font-bold tracking-[-0.03em] text-[#1D1D1F] dark:text-white">Monthly Financial Summaries</h2>
+          <h2 className="text-xl font-semibold tracking-[-0.02em] text-[#0E0E11] dark:text-white">
+            Monthly Financial Summaries
+          </h2>
         </div>
 
-        {/* Apple Segmented Pill */}
-        <div className="flex p-1 bg-[#E5E5EA]/70 dark:bg-[#2C2C2E] rounded-full border border-black/[0.04] dark:border-white/5 self-start sm:self-center">
+        <div className="flex p-1 bg-black/[0.04] dark:bg-[#17171A] rounded-full border border-black/[0.08] dark:border-white/[0.08] self-start sm:self-center">
           {(['All', 'Q1', 'Q2', 'Q3', 'Q4'] as const).map(q => (
             <button
               key={q}
+              type="button"
               onClick={() => setStatsQuarterFilter(q)}
-              className={`py-1.5 px-3.5 rounded-full text-xs font-semibold transition ${
+              className={`py-1.5 px-3.5 rounded-full text-xs font-medium transition cursor-pointer ${
                 statsQuarterFilter === q
-                  ? 'bg-[#0071E3] text-white shadow-sm'
-                  : 'text-[#6E6E73] dark:text-[#86868B] hover:text-[#1D1D1F] dark:hover:text-white'
+                  ? 'bg-[#0E0E11] text-white dark:bg-[#B9CEE8] dark:text-[#0E0E11] font-semibold'
+                  : 'text-[#6B7280] dark:text-[#8C8E96] hover:text-[#0E0E11] dark:hover:text-white'
               }`}
             >
               {q}
@@ -52,7 +49,7 @@ export default function MonthlyStatsPage({
         </div>
       </div>
 
-      {/* Grid of Apple Health / Activity Style Monthly Cards */}
+      {/* Monthly Cards Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
         {filteredMonthsStats.map(m => {
           const mIncome = m.income || 0;
@@ -65,82 +62,80 @@ export default function MonthlyStatsPage({
             <div
               key={m.key}
               onClick={() => onSelectMonth && onSelectMonth(m.key)}
-              className={`bg-white dark:bg-[#1C1C1E] rounded-[22px] p-5 space-y-4 shadow-[0_4px_24px_rgba(0,0,0,0.04)] dark:shadow-xl flex flex-col justify-between transition cursor-pointer hover:scale-[1.015] duration-300 ${
+              className={`bento-card p-5 space-y-4 flex flex-col justify-between transition cursor-pointer hover:border-black/25 dark:hover:border-white/25 ${
                 isSelected
-                  ? 'border-2 border-[#0071E3] shadow-[#0071E3]/15 ring-1 ring-[#0071E3]/25'
+                  ? 'border-[#0E0E11] dark:border-[#B9CEE8] ring-1 ring-[#0E0E11]/20 dark:ring-[#B9CEE8]/35'
                   : m.isCurrentMonth
-                  ? 'border border-[#34C759]/50'
-                  : 'border border-black/[0.04] dark:border-white/10'
+                  ? 'border-black/20 dark:border-white/20'
+                  : ''
               }`}
             >
               <div>
-                <div className="flex items-center justify-between border-b border-black/[0.06] dark:border-white/10 pb-3 mb-3">
-                  <div className="flex items-center gap-2">
-                    <span className="font-bold text-[#1D1D1F] dark:text-white text-base tracking-tight">{m.name}</span>
-                    {m.isCurrentMonth && (
-                      <span className="w-2 h-2 rounded-full bg-[#34C759]" title="Current Month" />
-                    )}
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    {isSelected && (
-                      <span className="text-[10px] bg-[#0071E3]/12 text-[#0071E3] border border-[#0071E3]/25 px-2 py-0.5 rounded-full font-semibold">
-                        Active Filter
-                      </span>
-                    )}
-                    <span className="text-[10px] bg-[#F2F2F7] dark:bg-white/10 text-[#6E6E73] dark:text-[#86868B] px-2 py-0.5 rounded-full font-semibold">
-                      {m.q}
+                <div className="flex items-center justify-between border-b border-black/[0.06] dark:border-white/[0.08] pb-3 mb-3">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="font-semibold text-[#0E0E11] dark:text-white text-sm tracking-tight truncate">
+                      {m.name}
                     </span>
+                  </div>
+                  <div className="flex items-center gap-2 text-[10px] font-semibold shrink-0">
+                    {isSelected && (
+                      <span className="text-[#0E0E11] dark:text-[#B9CEE8]">Active</span>
+                    )}
+                    {m.isCurrentMonth && !isSelected && (
+                      <span className="text-[#6B7280] dark:text-[#ECC7EC]">Current</span>
+                    )}
+                    <span className="text-[#6B7280] dark:text-[#8C8E96]">{m.q}</span>
                   </div>
                 </div>
 
                 <div className="space-y-2 text-xs">
                   <div className="flex justify-between items-center">
-                    <span className="text-[#86868B] flex items-center gap-1">
-                      <TrendingUp className="w-3.5 h-3.5 text-[#248A3D] dark:text-[#34C759]" /> Income
+                    <span className="text-[#6B7280] dark:text-[#8C8E96] flex items-center gap-1.5">
+                      <TrendingUp className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> Income
                     </span>
-                    <span className="text-[#248A3D] dark:text-[#34C759] font-semibold tabular-nums">
+                    <span className="text-emerald-600 dark:text-emerald-400 font-semibold font-mono-num">
                       {currencySymbol}{mIncome.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                     </span>
                   </div>
 
                   <div className="flex justify-between items-center">
-                    <span className="text-[#86868B] flex items-center gap-1">
-                      <TrendingDown className="w-3.5 h-3.5 text-[#D70015] dark:text-[#FF3B30]" /> Expense
+                    <span className="text-[#6B7280] dark:text-[#8C8E96] flex items-center gap-1.5">
+                      <TrendingDown className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" /> Expense
                     </span>
-                    <span className="text-[#1D1D1F] dark:text-zinc-200 font-semibold tabular-nums">
+                    <span className="text-[#0E0E11] dark:text-[#F4F4F6] font-semibold font-mono-num">
                       {currencySymbol}{mExpense.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                     </span>
                   </div>
 
-                  <div className="h-[0.5px] bg-black/[0.06] dark:bg-white/10 my-1" />
+                  <div className="h-[1px] bg-black/[0.06] dark:bg-white/[0.07] my-1" />
 
                   <div className="flex justify-between items-center">
-                    <span className="text-[#86868B] font-medium">Net Cashflow</span>
+                    <span className="text-[#6B7280] dark:text-[#8C8E96] font-medium">Net Cashflow</span>
                     <span
-                      className={`font-bold tabular-nums text-sm ${
-                        mCashflow >= 0 ? 'text-[#248A3D] dark:text-[#34C759]' : 'text-[#D70015] dark:text-[#FF3B30]'
+                      className={`font-semibold font-mono-num text-sm ${
+                        mCashflow >= 0 ? 'text-emerald-600 dark:text-[#B9CEE8]' : 'text-rose-600 dark:text-rose-400'
                       }`}
                     >
-                      {mCashflow >= 0 ? '+' : ''}{currencySymbol}{mCashflow.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                      {mCashflow >= 0 ? '+' : ''}
+                      {currencySymbol}{mCashflow.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                     </span>
                   </div>
                 </div>
               </div>
 
-              {/* Expense Ratio Progress Bar */}
               <div className="space-y-1.5 pt-2">
-                <div className="w-full bg-[#F2F2F7] dark:bg-[#2C2C2E] h-2 rounded-full overflow-hidden">
+                <div className="w-full bg-black/[0.07] dark:bg-white/[0.08] h-[3px] rounded-full overflow-hidden">
                   <div
                     className="h-full rounded-full transition-all duration-500"
                     style={{
                       width: `${Math.min(100, ratio)}%`,
-                      backgroundColor: ratio > 90 ? '#FF3B30' : ratio > 75 ? '#FF9F0A' : '#34C759'
+                      backgroundColor: ratio > 90 ? '#F43F5E' : ratio > 75 ? '#ECC7EC' : '#B9CEE8'
                     }}
                   />
                 </div>
-                <div className="flex items-center justify-between text-[10px] text-[#86868B]">
+                <div className="flex items-center justify-between text-[10px] text-[#6B7280] dark:text-[#8C8E96]">
                   <span>Expense Ratio</span>
-                  <span className="tabular-nums font-semibold text-[#1D1D1F] dark:text-zinc-300">{ratio}%</span>
+                  <span className="font-mono-num font-semibold text-[#0E0E11] dark:text-[#F4F4F6]">{ratio}%</span>
                 </div>
               </div>
             </div>

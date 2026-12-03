@@ -6,7 +6,8 @@ import {
   parseDayOfMonth,
   getCreditCardCycleForMonth,
   getTransactionCreditCardCycleKey,
-  getRecentCreditCardCycles
+  getRecentCreditCardCycles,
+  shiftMonthKey
 } from '../utils/financeMath';
 
 interface EditTransactionModalProps {
@@ -111,8 +112,15 @@ export default function EditTransactionModal({
   const cardCutoffDay = cardBudget ? parseDayOfMonth(cardBudget.cutoffDate) : null;
   const cardDueDay = cardBudget ? parseDayOfMonth(cardBudget.dueDate) : null;
   const autoCycleKey = cardCutoffDay ? getTransactionCreditCardCycleKey(date, cardCutoffDay) : null;
+  const isCardPaymentAuto = Boolean(
+    isLoanPayment ||
+      type === 'income' ||
+      (isTransfer && transferTargetBudget?.accountType === 'credit_card')
+  );
+  const effectiveAutoCycleKey =
+    autoCycleKey && isCardPaymentAuto ? shiftMonthKey(autoCycleKey, -1) : autoCycleKey;
   const autoCycleInfo =
-    cardCutoffDay && autoCycleKey ? getCreditCardCycleForMonth(cardCutoffDay, cardDueDay, autoCycleKey) : null;
+    cardCutoffDay && effectiveAutoCycleKey ? getCreditCardCycleForMonth(cardCutoffDay, cardDueDay, effectiveAutoCycleKey) : null;
   const recentCycles = cardCutoffDay
     ? getRecentCreditCardCycles(cardCutoffDay, cardDueDay, statementCycle || autoCycleKey || undefined, 8, 2)
     : [];
@@ -371,7 +379,7 @@ export default function EditTransactionModal({
                     className="w-full bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-[11px] text-[#1D1D1F] dark:text-white focus:outline-none focus:border-[#0071E3]"
                   >
                     <option value="">
-                      Auto por fecha: {autoCycleInfo.label} ({autoCycleInfo.periodLabel})
+                      {isCardPaymentAuto ? 'Auto (ciclo ant.):' : 'Auto por fecha:'} {autoCycleInfo.label} ({autoCycleInfo.periodLabel})
                     </option>
                     {recentCycles.map(c => (
                       <option key={c.cycleKey} value={c.cycleKey}>

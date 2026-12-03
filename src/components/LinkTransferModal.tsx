@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { X, ArrowRightLeft, Link2, Search, CheckCircle2, Sparkles, Unlink } from 'lucide-react';
+import { X, ArrowRightLeft, Link2, Search, CheckCircle2, GitCompareArrows, Unlink } from 'lucide-react';
 import { Budget } from './BudgetsPage';
 import { Transaction } from './DashboardPage';
 import { findSimilarCandidatesForTransaction } from '../utils/financeMath';
@@ -193,14 +193,14 @@ export default function LinkTransferModal({
   };
 
   return (
-    <div className="fixed inset-0 bg-black/45 dark:bg-black/75 backdrop-blur-md flex items-center justify-center z-50 p-4">
-      <div className="bg-white dark:bg-[#1C1C1E] border border-black/[0.06] dark:border-white/10 rounded-3xl p-6 w-full max-w-lg space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto text-[#1D1D1F] dark:text-[#F5F5F7]">
+    <div className="fixed inset-0 bg-black/50 dark:bg-black/80 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+      <div className="bg-white dark:bg-[#17171A] border border-black/[0.08] dark:border-white/[0.1] rounded-[24px] p-6 w-full max-w-lg space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto text-[#0E0E11] dark:text-[#F4F4F6]">
         {/* Header */}
         <div className="flex justify-between items-start gap-3">
           <div>
-            <h3 className="text-lg font-bold tracking-tight text-[#1D1D1F] dark:text-white flex items-center gap-2">
-              <Link2 className="w-4 h-4 text-[#0071E3]" />
-              Attach & Link Bank Transfer
+            <h3 className="text-lg font-semibold tracking-tight text-[#0E0E11] dark:text-white flex items-center gap-2">
+              <Link2 className="w-4 h-4 text-[#0E0E11] dark:text-[#B9CEE8]" />
+              Attach &amp; Link Bank Transfer
             </h3>
             <p className="text-[11px] text-[#86868B] mt-0.5">
               Connect this movement between accounts or pair two bank entries into one clean transfer.
@@ -300,8 +300,8 @@ export default function LinkTransferModal({
           {/* Optional Counterparty Transaction Pairing */}
           <div className="bg-[#F5F5F7] dark:bg-[#2C2C2E]/60 border border-black/[0.05] dark:border-white/10 rounded-2xl p-3.5 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-semibold text-[#1D1D1F] dark:text-white flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5 text-[#FF9F0A]" />
+              <span className="text-[11px] font-semibold text-[#0E0E11] dark:text-white flex items-center gap-1.5">
+                <GitCompareArrows className="w-3.5 h-3.5 text-[#0E0E11] dark:text-[#B9CEE8]" />
                 Pair with Matching Entry in Other Bank (Optional)
               </span>
               {selectedPartner && (

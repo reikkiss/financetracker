@@ -12,11 +12,14 @@ import {
   parseDayOfMonth,
   getActiveCreditCardCycleKey,
   getCreditCardCycleForMonth,
-  formatShortIsoDate
+  formatShortIsoDate,
+  calculateLiquidAccountLedgerSummary,
+  calculateCreditCardCycleSummary
 } from '../utils/financeMath';
 
 interface EditBudgetModalProps {
   budget: Budget | null;
+  transactions?: any[];
   onClose: () => void;
   availableCategories: string[];
   currencySymbol: string;
@@ -28,6 +31,7 @@ const DEFAULT_COLORS = ['#10b981', '#3b82f6', '#f59e0b', '#ec4899', '#8b5cf6', '
 
 export default function EditBudgetModal({
   budget,
+  transactions = [],
   onClose,
   availableCategories,
   currencySymbol,
@@ -40,6 +44,8 @@ export default function EditBudgetModal({
   const [limit, setLimit] = useState('');
   const [creditLimit, setCreditLimit] = useState('');
   const [accountBalance, setAccountBalance] = useState('');
+  const [openingBalance, setOpeningBalance] = useState('');
+  const [creditUsedBalance, setCreditUsedBalance] = useState('');
   const [apr, setApr] = useState('');
   const [overdraftPercentage, setOverdraftPercentage] = useState('');
   const [cutoffDate, setCutoffDate] = useState('');
@@ -84,7 +90,30 @@ export default function EditBudgetModal({
       setDescription(budget.description || '');
       setLimit(budget.limit > 0 ? String(budget.limit) : '');
       setCreditLimit(budget.creditLimit !== undefined ? String(budget.creditLimit) : '');
-      setAccountBalance(budget.accountBalance !== undefined ? String(budget.accountBalance) : '0');
+      const currentLiquidBal = Number(budget.accountBalance) || 0;
+      setAccountBalance(String(currentLiquidBal));
+      if (budget.accountType === 'bank_account' || budget.accountType === 'debit_account') {
+        const liqSum = calculateLiquidAccountLedgerSummary(budget, transactions);
+        const resolvedOpening =
+          budget.openingBalance !== undefined
+            ? Number(budget.openingBalance)
+            : Number((currentLiquidBal - liqSum.allTimeLedgerNet).toFixed(2));
+        setOpeningBalance(String(resolvedOpening));
+        setCreditUsedBalance('');
+      } else if (budget.accountType === 'credit_card') {
+        const ccSum = calculateCreditCardCycleSummary(budget, null, transactions);
+        const currentUsed = Number(budget.actualUsedAmount) || 0;
+        const ledgerDiff = Number((ccSum.allTimeCharges - ccSum.allTimePayments).toFixed(2));
+        const resolvedOpening =
+          budget.openingBalance !== undefined && Number(budget.openingBalance) > 0
+            ? Number(budget.openingBalance)
+            : Math.max(0, Number((currentUsed - ledgerDiff).toFixed(2)));
+        setOpeningBalance(String(resolvedOpening));
+        setCreditUsedBalance(String(currentUsed));
+      } else {
+        setOpeningBalance('');
+        setCreditUsedBalance('');
+      }
       setApr(budget.apr !== undefined ? String(budget.apr) : '');
       setOverdraftPercentage(budget.overdraftPercentage !== undefined ? String(budget.overdraftPercentage) : '');
       setLoanTermMonths(budget.loanTermMonths ? String(budget.loanTermMonths) : '12');
@@ -166,6 +195,7 @@ export default function EditBudgetModal({
     let computedApr: number | undefined;
     let computedOverdraft: number | undefined;
     let computedAccountBalance: number | undefined;
+    let computedOpeningBalance: number | undefined;
     let computedLoanTerm: number | undefined;
     let computedMonthlyQuota: number | undefined;
     let computedLoanQuotas: LoanQuota[] | undefined;
@@ -179,7 +209,14 @@ export default function EditBudgetModal({
       computedCreditLimit = baseCredit;
       computedOverdraft = overPct;
       computedApr = apr ? parseFloat(apr) : 0;
-      nextActualUsedAmount = budget.actualUsedAmount ?? 0;
+      computedOpeningBalance =
+        openingBalance.trim() !== ''
+          ? Math.max(0, Number((parseFloat(openingBalance) || 0).toFixed(2)))
+          : undefined;
+      nextActualUsedAmount =
+        creditUsedBalance !== ''
+          ? Math.max(0, Number((parseFloat(creditUsedBalance) || 0).toFixed(2)))
+          : budget.actualUsedAmount ?? 0;
     } else if (accountType === 'loan') {
       const principal = Math.max(0, parseFloat(creditLimit) || 0);
       const parsedApr = Math.max(0, parseFloat(apr) || 0);
@@ -218,6 +255,11 @@ export default function EditBudgetModal({
       }
     } else if (accountType === 'bank_account' || accountType === 'debit_account') {
       computedAccountBalance = Number((parseFloat(accountBalance) || 0).toFixed(2));
+      const liqSum = calculateLiquidAccountLedgerSummary(budget, transactions);
+      computedOpeningBalance =
+        openingBalance !== ''
+          ? Number((parseFloat(openingBalance) || 0).toFixed(2))
+          : Number((computedAccountBalance - liqSum.allTimeLedgerNet).toFixed(2));
       computedLimit = limit ? Math.max(0, parseFloat(limit) || 0) : 0;
       computedApr = accountType === 'bank_account' && apr ? Math.max(0, parseFloat(apr) || 0) : undefined;
     } else {
@@ -238,6 +280,7 @@ export default function EditBudgetModal({
         limit: computedLimit,
         creditLimit: computedCreditLimit,
         accountBalance: computedAccountBalance,
+        openingBalance: computedOpeningBalance,
         apr: computedApr,
         overdraftPercentage: computedOverdraft,
         actualUsedAmount: nextActualUsedAmount,
@@ -430,9 +473,59 @@ export default function EditBudgetModal({
                       />
                     </div>
                   </div>
-                  <p className="text-[10px] text-[#86868B] tabular-nums">
-                    Used Balance ({currencySymbol}{(budget.actualUsedAmount || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}) updates automatically from transactions and payments.
-                  </p>
+                  {(() => {
+                    const ccSum = calculateCreditCardCycleSummary(budget, null, transactions);
+                    const netLedgerDebt = Number((ccSum.allTimeCharges - ccSum.allTimePayments).toFixed(2));
+                    return (
+                      <div className="bg-white dark:bg-[#1C1C1E] border border-black/[0.06] dark:border-white/10 rounded-xl p-2.5 space-y-2">
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <div>
+                            <label className="text-[10px] text-[#86868B] block mb-1">
+                              Balance Inicial Previo ({currencySymbol})
+                            </label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              value={openingBalance}
+                              onChange={e => {
+                                const val = e.target.value;
+                                setOpeningBalance(val);
+                                const parsed = parseFloat(val);
+                                if (!isNaN(parsed)) {
+                                  setCreditUsedBalance(String(Math.max(0, Number((parsed + netLedgerDebt).toFixed(2)))));
+                                }
+                              }}
+                              className="w-full bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-amber-500"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[10px] text-[#86868B] block mb-1">
+                              Balance Total Usado Actual ({currencySymbol})
+                            </label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              value={creditUsedBalance}
+                              onChange={e => {
+                                const val = e.target.value;
+                                setCreditUsedBalance(val);
+                                const parsed = parseFloat(val);
+                                if (!isNaN(parsed)) {
+                                  setOpeningBalance(String(Math.max(0, Number((parsed - netLedgerDebt).toFixed(2)))));
+                                }
+                              }}
+                              className="w-full bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-amber-500"
+                            />
+                          </div>
+                        </div>
+                        <p className="text-[10px] text-[#86868B] tabular-nums">
+                          Inicial ({currencySymbol}{(parseFloat(openingBalance) || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}) + Cargos/Pagos Ledger ({currencySymbol}{netLedgerDebt.toLocaleString('en-US', { minimumFractionDigits: 2 })}) = {currencySymbol}{Math.max(0, (parseFloat(openingBalance) || 0) + netLedgerDebt).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                        </p>
+                      </div>
+                    );
+                  })()}
 
                   <div className="grid grid-cols-2 gap-2.5 pt-1">
                     <div>
@@ -861,50 +954,83 @@ export default function EditBudgetModal({
           })()}
 
           {/* Bank / Debit Account Details */}
-          {(accountType === 'bank_account' || accountType === 'debit_account') && (
-            <div className="bg-[#F5F5F7] dark:bg-[#2C2C2E]/60 border border-black/[0.04] dark:border-white/5 p-3.5 rounded-2xl space-y-3">
-              <div className={`text-xs font-semibold flex items-center gap-1.5 ${accountType === 'bank_account' ? 'text-[#0071E3] dark:text-sky-400' : 'text-teal-700 dark:text-teal-400'}`}>
-                {accountType === 'bank_account' ? <Building2 className="w-3.5 h-3.5" /> : <Wallet className="w-3.5 h-3.5" />}
-                {accountType === 'bank_account' ? 'Bank Account Details' : 'Debit Account Details'}
-              </div>
-              <div className={`grid grid-cols-1 ${accountType === 'bank_account' ? 'sm:grid-cols-3' : 'sm:grid-cols-2'} gap-2.5`}>
-                <div>
-                  <label className="text-[11px] text-[#86868B] block mb-1">Account Balance ({currencySymbol})</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={accountBalance}
-                    onChange={e => setAccountBalance(e.target.value)}
-                    className="w-full bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-[#0071E3]"
-                  />
+          {(accountType === 'bank_account' || accountType === 'debit_account') && (() => {
+            const liqSum = calculateLiquidAccountLedgerSummary(budget, transactions);
+            const ledgerNet = liqSum.allTimeLedgerNet;
+            return (
+              <div className="bg-[#F5F5F7] dark:bg-[#2C2C2E]/60 border border-black/[0.04] dark:border-white/5 p-3.5 rounded-2xl space-y-3">
+                <div className={`text-xs font-semibold flex items-center gap-1.5 ${accountType === 'bank_account' ? 'text-[#0071E3] dark:text-sky-400' : 'text-teal-700 dark:text-teal-400'}`}>
+                  {accountType === 'bank_account' ? <Building2 className="w-3.5 h-3.5" /> : <Wallet className="w-3.5 h-3.5" />}
+                  {accountType === 'bank_account' ? 'Bank Account Details' : 'Debit Account Details'}
                 </div>
-                <div>
-                  <label className="text-[11px] text-[#86868B] block mb-1">Monthly Spend Limit ({currencySymbol}, opt.)</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={limit}
-                    onChange={e => setLimit(e.target.value)}
-                    className="w-full bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-[#0071E3]"
-                  />
-                </div>
-                {accountType === 'bank_account' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
-                    <label className="text-[11px] text-[#86868B] block mb-1">Interest APY (%)</label>
+                    <label className="text-[11px] text-[#86868B] block mb-1">Real Current Balance ({currencySymbol})</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={accountBalance}
+                      onChange={e => {
+                        const val = e.target.value;
+                        setAccountBalance(val);
+                        const parsed = parseFloat(val);
+                        if (!isNaN(parsed)) {
+                          setOpeningBalance(String(Number((parsed - ledgerNet).toFixed(2))));
+                        }
+                      }}
+                      className="w-full bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-[#0071E3]"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-[#86868B] block mb-1">Opening Balance ({currencySymbol})</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={openingBalance}
+                      onChange={e => {
+                        const val = e.target.value;
+                        setOpeningBalance(val);
+                        const parsed = parseFloat(val);
+                        if (!isNaN(parsed)) {
+                          setAccountBalance(String(Number((parsed + ledgerNet).toFixed(2))));
+                        }
+                      }}
+                      className="w-full bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-[#0071E3]"
+                    />
+                  </div>
+                </div>
+                <p className="text-[10px] text-[#86868B] bg-white/80 dark:bg-[#1C1C1E]/80 border border-black/[0.05] dark:border-white/10 rounded-xl px-2.5 py-1.5 tabular-nums">
+                  Opening ({currencySymbol}{(parseFloat(openingBalance) || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}) + All-Time Ledger ({ledgerNet >= 0 ? '+' : '-'}{currencySymbol}{Math.abs(ledgerNet).toLocaleString('en-US', { minimumFractionDigits: 2 })}) = <strong className="text-[#1D1D1F] dark:text-white">{currencySymbol}{((parseFloat(openingBalance) || 0) + ledgerNet).toLocaleString('en-US', { minimumFractionDigits: 2 })}</strong>
+                </p>
+                <div className={`grid grid-cols-1 ${accountType === 'bank_account' ? 'sm:grid-cols-2' : ''} gap-2.5`}>
+                  <div>
+                    <label className="text-[11px] text-[#86868B] block mb-1">Monthly Spend Limit ({currencySymbol}, opt.)</label>
                     <input
                       type="number"
                       step="0.01"
                       min="0"
-                      value={apr}
-                      onChange={e => setApr(e.target.value)}
+                      value={limit}
+                      onChange={e => setLimit(e.target.value)}
                       className="w-full bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-[#0071E3]"
                     />
                   </div>
-                )}
+                  {accountType === 'bank_account' && (
+                    <div>
+                      <label className="text-[11px] text-[#86868B] block mb-1">Interest APY (%)</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={apr}
+                        onChange={e => setApr(e.target.value)}
+                        className="w-full bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-[#0071E3]"
+                      />
+                    </div>
+                  )}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* Items Checklist for Standard */}
           {accountType === 'standard' && (

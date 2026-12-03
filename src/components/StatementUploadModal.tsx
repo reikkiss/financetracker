@@ -22,7 +22,8 @@ import {
   getCreditCardCycleForMonth,
   getRecentCreditCardCycles,
   getTransactionCreditCardCycleKey,
-  formatShortIsoDate
+  formatShortIsoDate,
+  shiftMonthKey
 } from '../utils/financeMath';
 
 export interface ExistingTransactionSummary {
@@ -97,9 +98,22 @@ function makeTxDedupKey(title: string, amount: number, date: string, type?: stri
   return `${normTitle}|${normAmount}|${normDate}|${normType}`;
 }
 
-function isTxInSameAccount(et: ExistingTransactionSummary, accountId: string): boolean {
-  if (!accountId || !et.budgetId) return true;
-  return et.budgetId === accountId || et.transferToBudgetId === accountId;
+function isTxInSameAccount(
+  et: ExistingTransactionSummary,
+  accountId: string,
+  targetAccount?: { name?: string; category?: string }
+): boolean {
+  if (et.emailOutcome === 'declined') return false;
+  if (!accountId) return true;
+  if (et.budgetId || et.transferToBudgetId) {
+    return et.budgetId === accountId || et.transferToBudgetId === accountId;
+  }
+  if (!targetAccount) return true;
+  const txCat = (et.category || '').trim().toLowerCase();
+  if (!txCat) return false;
+  const accName = (targetAccount.name || '').trim().toLowerCase();
+  const accCat = (targetAccount.category || '').trim().toLowerCase();
+  return (accName !== '' && txCat === accName) || (accCat !== '' && txCat === accCat);
 }
 
 function daysBetweenIso(d1: string, d2: string): number {
@@ -207,16 +221,21 @@ function parseCsvTransactionsLocally(text: string, fallbackCategories: string[])
   if (lines.length < 2) return [];
 
   const delimiter = lines[0].includes('\t') ? '\t' : lines[0].includes(';') && !lines[0].includes(',') ? ';' : ',';
-  const headers = parseCsvLine(lines[0], delimiter).map(h => h.toLowerCase());
+  const normFold = (s: string) =>
+    (s || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+  const headers = parseCsvLine(lines[0], delimiter).map(h => normFold(h));
 
   const findCol = (patterns: string[]) => headers.findIndex(h => patterns.some(p => h.includes(p)));
   const dateIdx = findCol(['date', 'fecha', 'posted']);
   const titleIdx = findCol(['desc', 'merchant', 'title', 'name', 'memo', 'concept', 'detail', 'narration']);
   const amountIdx = findCol(['amount', 'monto', 'value', 'total', 'importe']);
-  const debitIdx = findCol(['debit', 'cargo', 'withdrawal', 'outflow']);
-  const creditIdx = findCol(['credit', 'abono', 'deposit', 'inflow']);
+  const debitIdx = findCol(['debit', 'cargo', 'withdrawal', 'outflow', 'retiro', 'salida']);
+  const creditIdx = findCol(['credit', 'abono', 'deposit', 'inflow', 'entrada']);
   const catIdx = findCol(['cat']);
-  const typeIdx = findCol(['type', 'tipo']);
+  const typeIdx = findCol(['type', 'tipo', 'naturaleza']);
 
   const results: any[] = [];
   for (let i = 1; i < lines.length; i++) {
@@ -251,13 +270,33 @@ function parseCsvTransactionsLocally(text: string, fallbackCategories: string[])
         type = 'expense';
       }
     } else if (amountIdx >= 0) {
-      const rawAmt = cleanNum(cols[amountIdx]);
+      const rawCell = cols[amountIdx] || '';
+      const rawAmt = cleanNum(rawCell);
       amount = Math.abs(rawAmt);
       if (typeIdx >= 0) {
-        const tStr = (cols[typeIdx] || '').toLowerCase();
-        type = tStr.includes('inc') || tStr.includes('cred') || tStr.includes('dep') || tStr.includes('ingr') ? 'income' : 'expense';
-      } else if (rawAmt > 0 && (cols[amountIdx] || '').includes('+')) {
+        const tStr = normFold(cols[typeIdx] || '').trim();
+        type =
+          tStr === 'cr' ||
+          tStr === 'c' ||
+          tStr.includes('inc') ||
+          tStr.includes('cred') ||
+          tStr.includes('dep') ||
+          tStr.includes('ingr') ||
+          tStr.includes('abon') ||
+          tStr.includes('entrad')
+            ? 'income'
+            : 'expense';
+      } else if (rawAmt > 0 && (rawCell.includes('+') || /\bcr\b/i.test(rawCell))) {
         type = 'income';
+      } else if (rawAmt > 0) {
+        const rowTitleFold = normFold((titleIdx >= 0 ? cols[titleIdx] : cols[1]) || '');
+        if (
+          /\b(?:deposito|nomina|salary|payroll|transf(?:erencia)?\s+rec|credit[oa]|nota\s+de\s+credit|n\.?\s*c\.?|reembolso|devolucion|cashback|intereses?\s+ganad)\b/i.test(
+            rowTitleFold
+          )
+        ) {
+          type = 'income';
+        }
       }
     }
 
@@ -535,9 +574,10 @@ export default function StatementUploadModal({
       setPasswordError(null);
 
       const activeBudgetId = latestBudgetIdRef.current;
+      const activeBudgetObjPre = budgets.find(b => b.id === activeBudgetId);
       const existingCounts = new Map<string, number>();
       existingTransactions.forEach(et => {
-        if (!isTxInSameAccount(et, activeBudgetId)) return;
+        if (!isTxInSameAccount(et, activeBudgetId, activeBudgetObjPre)) return;
         const k = makeTxDedupKey(et.title, et.amount, et.date, et.type);
         existingCounts.set(k, (existingCounts.get(k) || 0) + 1);
       });
@@ -640,7 +680,7 @@ export default function StatementUploadModal({
     setDrafts(prev => {
       const existingCounts = new Map<string, number>();
       existingTransactions.forEach(et => {
-        if (!isTxInSameAccount(et, budgetId)) return;
+        if (!isTxInSameAccount(et, budgetId, targetObj)) return;
         const k = makeTxDedupKey(et.title, et.amount, et.date, et.type);
         existingCounts.set(k, (existingCounts.get(k) || 0) + 1);
       });
@@ -717,6 +757,18 @@ export default function StatementUploadModal({
 
       const normalizedRows = selectedDrafts.map(row => {
         const baseBudgetId = row.budgetId || defaultBudgetId;
+        const isCardPaymentRow = Boolean(
+          isCreditCardTarget &&
+            (row.type === 'income' ||
+              row.isLoanPayment ||
+              (row.isTransfer && row.transferToBudgetId === baseBudgetId))
+        );
+        const rowCycle = cycleToAttach
+          ? isCardPaymentRow
+            ? shiftMonthKey(cycleToAttach, -1)
+            : cycleToAttach
+          : undefined;
+
         if (row.isTransfer && row.transferToBudgetId && baseBudgetId && row.transferToBudgetId !== baseBudgetId) {
           // If an incoming statement row (income) is linked to another account, the other account is the source (From)
           if (row.type === 'income') {
@@ -725,19 +777,19 @@ export default function StatementUploadModal({
               type: 'expense' as const,
               budgetId: row.transferToBudgetId,
               transferToBudgetId: baseBudgetId,
-              ...(cycleToAttach ? { statementCycle: cycleToAttach } : {})
+              ...(cycleToAttach ? { statementCycle: shiftMonthKey(cycleToAttach, -1) } : {})
             };
           }
           return {
             ...row,
             budgetId: baseBudgetId,
-            ...(cycleToAttach ? { statementCycle: cycleToAttach } : {})
+            ...(rowCycle ? { statementCycle: rowCycle } : {})
           };
         }
         return {
           ...row,
           budgetId: baseBudgetId,
-          ...(cycleToAttach ? { statementCycle: cycleToAttach } : {})
+          ...(rowCycle ? { statementCycle: rowCycle } : {})
         };
       });
       await onImportTransactions(normalizedRows);

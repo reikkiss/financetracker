@@ -519,6 +519,12 @@ export async function parsePdfStatementLocally(
   }
 
   const transactions: ParsedStatementResult['transactions'] = [];
+  const runningBalanceMeta: Array<{
+    txIndex: number;
+    txValue: number;
+    balValue: number;
+    wasAutoInferred: boolean;
+  }> = [];
   let runningBalance: number | null = layout.openingBalance;
 
   for (let i = 0; i < mergedRows.length; i++) {
@@ -591,25 +597,30 @@ export async function parsePdfStatementLocally(
           (Math.abs(runningBalance + rawAmountMatches[rawAmountMatches.length - 2].value - rawAmountMatches[rawAmountMatches.length - 1].value) <= 0.05 ||
             Math.abs(runningBalance - rawAmountMatches[rawAmountMatches.length - 2].value - rawAmountMatches[rawAmountMatches.length - 1].value) <= 0.05)));
 
+    let rowBalValue: number | null = null;
     if (looksLikeRunningBalanceRow) {
       const balMatch = rawAmountMatches[rawAmountMatches.length - 1];
       const txMatch = rawAmountMatches[rawAmountMatches.length - 2];
       chosen = txMatch;
       sliceTitleAtIndex = txMatch.index;
+      rowBalValue = balMatch.isNegative ? -balMatch.value : balMatch.value;
 
       if (runningBalance !== null) {
-        if (Math.abs(runningBalance + txMatch.value - balMatch.value) <= 0.05) {
+        if (Math.abs(runningBalance + txMatch.value - rowBalValue) <= 0.05) {
           inferredTypeFromBalance = 'income';
-        } else if (Math.abs(runningBalance - txMatch.value - balMatch.value) <= 0.05) {
+        } else if (Math.abs(runningBalance - txMatch.value - rowBalValue) <= 0.05) {
           inferredTypeFromBalance = 'expense';
         }
       }
-      runningBalance = balMatch.isNegative ? -balMatch.value : balMatch.value;
+      runningBalance = rowBalValue;
 
-      // Fallback to geometric X-coordinate check if running balance math wasn't available on the first row
+      // Fallback to geometric X-coordinate check if running balance math wasn't available
       if (!inferredTypeFromBalance && layout.debitX !== null && layout.creditX !== null) {
-        const amountNumericStr = txMatch.full.replace(/[^0-9.,-]/g, '');
-        const matchingChunk = row.chunks.find(c => c.str.includes(amountNumericStr));
+        const cleanTarget = txMatch.full.replace(/[^0-9.,]/g, '');
+        const matchingChunk = row.chunks.find(c => {
+          const cleanChunk = c.str.replace(/[^0-9.,]/g, '');
+          return cleanChunk.length >= 3 && (cleanChunk.includes(cleanTarget) || cleanTarget.includes(cleanChunk));
+        });
         if (matchingChunk) {
           const distCredit = Math.abs(matchingChunk.x - layout.creditX);
           const distDebit = Math.abs(matchingChunk.x - layout.debitX);
@@ -654,9 +665,9 @@ export async function parsePdfStatementLocally(
     const isTaxOrFee = /\b(?:impuesto|dgii|itbis|comisi[oó]n|cargo\s+por|fee|tax)\b/i.test(lowerTitle);
     const isPaymentKeyword =
       !isTaxOrFee &&
-      /\b(?:pago|abono|payment|pay\s+thank\s+you|pago\s+tarjeta|pago\s+tc|pago\s+recibido)\b/i.test(lowerTitle);
+      /\b(?:pago(?:\s+tarjeta|\s+tc|\s+pr[eé]stamo|\s+m[ií]nimo)?|abono\s+(?:tarjeta|pr[eé]stamo|cuota)|payment|pay\s+thank\s+you)\b/i.test(lowerTitle);
     const isIncomeKeyword =
-      /\b(?:cashback|devoluci[oó]n|reembolso|refund|dep[oó]sito|deposit|transf(?:erencia)?\s+rec(?:ibida)?|cr[eé]dito(?:\s+a\s+favor)?|intereses?\s+ganados?|n[oó]mina|salary|payroll)\b/i.test(
+      /\b(?:cashback|devoluci[oó]n|reembolso|refund|dep[oó]sito|deposit|transf(?:erencia)?\s+rec(?:ibida)?|cr[eé]dito(?:\s+a\s+favor)?|nota\s+de\s+cr[eé]dito|n\.?\s*c\.?|abono(?:\s+a\s+cuenta|\s+n[oó]mina|\s+interes(?:es)?)?|intereses?\s+ganados?|n[oó]mina|salary|payroll|lbtr\s+rec|ach\s+rec)\b/i.test(
         lowerTitle
       );
 
@@ -679,6 +690,16 @@ export async function parsePdfStatementLocally(
     const otherAmounts = rawAmountMatches.filter(a => a !== chosen).map(a => a.full.trim());
     const notes = otherAmounts.length > 0 ? `Statement ref amounts: ${otherAmounts.join(', ')}` : '';
 
+    const txIndex = transactions.length;
+    if (rowBalValue !== null) {
+      runningBalanceMeta.push({
+        txIndex,
+        txValue: chosen.value,
+        balValue: rowBalValue,
+        wasAutoInferred: Boolean(inferredTypeFromBalance)
+      });
+    }
+
     transactions.push({
       title: titlePart.slice(0, 180),
       amount: chosen.value,
@@ -688,6 +709,39 @@ export async function parsePdfStatementLocally(
       notes: notes.slice(0, 400),
       isLoanPayment
     });
+  }
+
+  // Descending (newest-first) running-balance pass: check if bal[k+1] +/- tx[k] == bal[k]
+  if (runningBalanceMeta.length >= 2) {
+    let ascHits = 0;
+    let descHits = 0;
+    for (let k = 1; k < runningBalanceMeta.length; k++) {
+      const prev = runningBalanceMeta[k - 1];
+      const curr = runningBalanceMeta[k];
+      if (
+        Math.abs(prev.balValue + curr.txValue - curr.balValue) <= 0.05 ||
+        Math.abs(prev.balValue - curr.txValue - curr.balValue) <= 0.05
+      ) {
+        ascHits++;
+      }
+      if (
+        Math.abs(curr.balValue + prev.txValue - prev.balValue) <= 0.05 ||
+        Math.abs(curr.balValue - prev.txValue - prev.balValue) <= 0.05
+      ) {
+        descHits++;
+      }
+    }
+    if (descHits > ascHits) {
+      for (let k = 0; k < runningBalanceMeta.length - 1; k++) {
+        const curr = runningBalanceMeta[k];
+        const older = runningBalanceMeta[k + 1];
+        if (Math.abs(older.balValue + curr.txValue - curr.balValue) <= 0.05) {
+          transactions[curr.txIndex].type = 'income';
+        } else if (Math.abs(older.balValue - curr.txValue - curr.balValue) <= 0.05) {
+          transactions[curr.txIndex].type = 'expense';
+        }
+      }
+    }
   }
 
   // Pass 2 fallback: if strict start-of-line date matching found 0 transactions,

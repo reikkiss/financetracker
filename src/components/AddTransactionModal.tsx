@@ -5,7 +5,8 @@ import {
   parseDayOfMonth,
   getCreditCardCycleForMonth,
   getTransactionCreditCardCycleKey,
-  getRecentCreditCardCycles
+  getRecentCreditCardCycles,
+  shiftMonthKey
 } from '../utils/financeMath';
 
 interface AddTransactionModalProps {
@@ -167,9 +168,12 @@ export default function AddTransactionModal({
   const selectedCardCutoffDay = type !== 'transfer' && selectedBudget?.accountType === 'credit_card' ? parseDayOfMonth(selectedBudget.cutoffDate) : null;
   const selectedCardDueDay = type !== 'transfer' && selectedBudget?.accountType === 'credit_card' ? parseDayOfMonth(selectedBudget.dueDate) : null;
   const autoCycleKey = selectedCardCutoffDay ? getTransactionCreditCardCycleKey(date, selectedCardCutoffDay) : null;
+  const isCardPaymentAuto = Boolean(isLoanPayment || type === 'income');
+  const effectiveAutoCycleKey =
+    autoCycleKey && isCardPaymentAuto ? shiftMonthKey(autoCycleKey, -1) : autoCycleKey;
   const autoCycleInfo =
-    selectedCardCutoffDay && autoCycleKey
-      ? getCreditCardCycleForMonth(selectedCardCutoffDay, selectedCardDueDay, autoCycleKey)
+    selectedCardCutoffDay && effectiveAutoCycleKey
+      ? getCreditCardCycleForMonth(selectedCardCutoffDay, selectedCardDueDay, effectiveAutoCycleKey)
       : null;
   const recentCycles = selectedCardCutoffDay
     ? getRecentCreditCardCycles(selectedCardCutoffDay, selectedCardDueDay, autoCycleKey || undefined, 6, 2)
@@ -446,7 +450,7 @@ export default function AddTransactionModal({
                         className="w-full bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-[11px] text-[#1D1D1F] dark:text-white focus:outline-none focus:border-[#0071E3]"
                       >
                         <option value="">
-                          Auto por fecha: {autoCycleInfo.label} ({autoCycleInfo.periodLabel})
+                          {isCardPaymentAuto ? 'Auto (ciclo ant.):' : 'Auto por fecha:'} {autoCycleInfo.label} ({autoCycleInfo.periodLabel})
                         </option>
                         {recentCycles.map(c => (
                           <option key={c.cycleKey} value={c.cycleKey}>
