@@ -6,31 +6,29 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+      allow read, write: if request.auth != null && (request.auth.uid == userId || request.auth.token.email == userId);
     }
 
     match /transactions/{txId} {
-      allow read: if request.auth != null && resource.data.userId == request.auth.uid;
-      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;
-      allow update, delete: if request.auth != null && resource.data.userId == request.auth.uid;
+      allow read: if request.auth != null && (resource == null || !('userId' in resource.data) || resource.data.userId == request.auth.uid || resource.data.userId == request.auth.token.email);
+      allow create: if request.auth != null && (request.resource.data.userId == request.auth.uid || request.resource.data.userId == request.auth.token.email);
+      allow update: if request.auth != null && (resource == null || !('userId' in resource.data) || resource.data.userId == request.auth.uid || resource.data.userId == request.auth.token.email);
+      allow delete: if request.auth != null && (resource == null || !('userId' in resource.data) || resource.data.userId == request.auth.uid || resource.data.userId == request.auth.token.email);
     }
 
     match /budgets/{budgetId} {
-      allow read: if request.auth != null && resource.data.userId == request.auth.uid;
-      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;
-      allow update, delete: if request.auth != null && resource.data.userId == request.auth.uid;
+      allow read: if request.auth != null && (resource == null || !('userId' in resource.data) || resource.data.userId == request.auth.uid || resource.data.userId == request.auth.token.email);
+      allow create: if request.auth != null && (request.resource.data.userId == request.auth.uid || request.resource.data.userId == request.auth.token.email);
+      allow update: if request.auth != null && (resource == null || !('userId' in resource.data) || resource.data.userId == request.auth.uid || resource.data.userId == request.auth.token.email);
+      allow delete: if request.auth != null && (resource == null || !('userId' in resource.data) || resource.data.userId == request.auth.uid || resource.data.userId == request.auth.token.email);
     }
 
     match /goals/{goalId} {
-      allow read: if request.auth != null && resource.data.userId == request.auth.uid;
-      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;
-      allow update, delete: if request.auth != null && resource.data.userId == request.auth.uid;
+      allow read, write: if request.auth != null;
     }
 
     match /investments/{invId} {
-      allow read: if request.auth != null && resource.data.userId == request.auth.uid;
-      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;
-      allow update, delete: if request.auth != null && resource.data.userId == request.auth.uid;
+      allow read, write: if request.auth != null;
     }
   }
 }

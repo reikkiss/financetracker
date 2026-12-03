@@ -11,7 +11,8 @@ import {
   parseDayOfMonth,
   getActiveCreditCardCycleKey,
   getCreditCardCycleForMonth,
-  formatShortIsoDate
+  formatShortIsoDate,
+  getTodayIsoLocal
 } from '../utils/financeMath';
 
 interface AddBudgetModalProps {
@@ -29,6 +30,7 @@ interface AddBudgetModalProps {
     actualUsedAmount?: number;
     accountBalance?: number;
     openingBalance?: number;
+    balanceAnchorDate?: string;
     apr?: number;
     overdraftPercentage?: number;
     loanTermMonths?: number;
@@ -64,6 +66,8 @@ export default function AddBudgetModal({
   const [creditLimit, setCreditLimit] = useState('');
   const [accountBalance, setAccountBalance] = useState('');
   const [initialCardDebt, setInitialCardDebt] = useState('');
+  const [initialCardDebtDate, setInitialCardDebtDate] = useState('');
+  const [initialCardUsed, setInitialCardUsed] = useState('');
   const [apr, setApr] = useState('');
   const [overdraftPercentage, setOverdraftPercentage] = useState('');
   const [cutoffDate, setCutoffDate] = useState('');
@@ -206,10 +210,16 @@ export default function AddBudgetModal({
           accountType === 'loan'
             ? computedCreditLimit || 0
             : accountType === 'credit_card'
-            ? computedOpeningBalance || 0
+            ? initialCardUsed.trim() !== ''
+              ? Math.max(0, Number((parseFloat(initialCardUsed) || 0).toFixed(2)))
+              : computedOpeningBalance || 0
             : undefined,
         accountBalance: computedAccountBalance,
         openingBalance: computedOpeningBalance,
+        balanceAnchorDate:
+          accountType === 'credit_card' && /^\d{4}-\d{2}-\d{2}$/.test(initialCardDebtDate.trim())
+            ? initialCardDebtDate.trim()
+            : undefined,
         apr: computedApr,
         overdraftPercentage: computedOverdraft,
         loanTermMonths: computedLoanTerm,
@@ -425,19 +435,60 @@ export default function AddBudgetModal({
                     </div>
                   </div>
 
-                  <div>
-                    <label className="text-[11px] text-[#86868B] block mb-1">
-                      Balance Inicial No Pagado de Ciclos Anteriores ({currencySymbol}, opcional)
-                    </label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      placeholder="0.00"
-                      value={initialCardDebt}
-                      onChange={e => setInitialCardDebt(e.target.value)}
-                      className="w-full bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-amber-500"
-                    />
+                  <div className="space-y-2.5 pt-1 border-t border-black/[0.06] dark:border-white/10">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="text-[11px] text-[#86868B] block mb-1">
+                          Balance Inicial No Pagado de Ciclos Anteriores ({currencySymbol}, opcional)
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          placeholder="0.00"
+                          value={initialCardDebt}
+                          onChange={e => setInitialCardDebt(e.target.value)}
+                          className="w-full bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-amber-500"
+                        />
+                      </div>
+                      <div>
+                        <div className="flex items-center justify-between gap-1 mb-1">
+                          <label className="text-[11px] text-[#86868B]">
+                            Fecha de este balance (opcional)
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => setInitialCardDebtDate(getTodayIsoLocal())}
+                            className="text-[10px] font-semibold text-[#0071E3] hover:underline"
+                          >
+                            Hoy
+                          </button>
+                        </div>
+                        <input
+                          type="date"
+                          value={initialCardDebtDate}
+                          onChange={e => setInitialCardDebtDate(e.target.value)}
+                          className="w-full bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-amber-500"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="text-[11px] text-[#86868B] block mb-1">
+                        Balance Usado en esa Fecha / Actual ({currencySymbol}, opcional — si difiere del inicial)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        placeholder={initialCardDebt ? initialCardDebt : '0.00'}
+                        value={initialCardUsed}
+                        onChange={e => setInitialCardUsed(e.target.value)}
+                        className="w-full bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-amber-500"
+                      />
+                    </div>
+                    <p className="text-[10px] text-[#86868B] leading-snug">
+                      Se inicia directamente con estos números; movimientos con fecha anterior no inflarán ni se sumarán/restarán a este balance.
+                    </p>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2.5 pt-1">

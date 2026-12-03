@@ -31,6 +31,7 @@ interface AddTransactionModalProps {
     budgetId?: string;
     isLoanPayment?: boolean;
     statementCycle?: string;
+    alreadyIncludedInAnchor?: boolean;
   }) => Promise<void>;
   onSaveTransfer?: (data: {
     fromBudgetId: string;
@@ -39,6 +40,7 @@ interface AddTransactionModalProps {
     date: string;
     title?: string;
     notes?: string;
+    alreadyIncludedInAnchor?: boolean;
   }) => Promise<void>;
 }
 
@@ -75,6 +77,7 @@ export default function AddTransactionModal({
   const [transferToBudgetId, setTransferToBudgetId] = useState('');
   const [isLoanPayment, setIsLoanPayment] = useState(Boolean(prefillIsLoanPayment));
   const [statementCycle, setStatementCycle] = useState('');
+  const [alreadyIncludedInAnchor, setAlreadyIncludedInAnchor] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
@@ -86,6 +89,7 @@ export default function AddTransactionModal({
       setTransferToBudgetId(fallbackDest);
       setIsLoanPayment(Boolean(prefillIsLoanPayment));
       setStatementCycle('');
+      setAlreadyIncludedInAnchor(false);
       setTitle(prefillTitle || '');
       setAmount('');
       setNotes('');
@@ -123,7 +127,8 @@ export default function AddTransactionModal({
           amount: parsedAmount,
           date: date || new Date().toISOString().split('T')[0],
           title: title.trim() || undefined,
-          notes: notes.trim() || undefined
+          notes: notes.trim() || undefined,
+          alreadyIncludedInAnchor: alreadyIncludedInAnchor || undefined
         });
         onClose();
       } catch (err) {
@@ -147,7 +152,8 @@ export default function AddTransactionModal({
         notes: notes.trim() || undefined,
         budgetId: budgetId || undefined,
         isLoanPayment: isLoanPayment || undefined,
-        statementCycle: selectedBudget?.accountType === 'credit_card' && statementCycle ? statementCycle : undefined
+        statementCycle: selectedBudget?.accountType === 'credit_card' && statementCycle ? statementCycle : undefined,
+        alreadyIncludedInAnchor: alreadyIncludedInAnchor || undefined
       });
       onClose();
     } catch (err) {
@@ -474,6 +480,54 @@ export default function AddTransactionModal({
               </div>
             </>
           )}
+
+          {(() => {
+            const cleanTxDate = (date || '').slice(0, 10);
+            const anchoredAccs = (
+              type === 'transfer'
+                ? [selectedBudget, transferDestBudget]
+                : [selectedBudget]
+            ).filter(
+              (acc): acc is Budget =>
+                Boolean(
+                  acc &&
+                    (acc.accountType === 'bank_account' ||
+                      acc.accountType === 'debit_account' ||
+                      acc.accountType === 'credit_card') &&
+                    acc.balanceAnchorDate &&
+                    /^\d{4}-\d{2}-\d{2}$/.test(acc.balanceAnchorDate)
+                )
+            );
+            if (anchoredAccs.length === 0 || !cleanTxDate) return null;
+            const beforeAnchorAccs = anchoredAccs.filter(acc => cleanTxDate < (acc.balanceAnchorDate || ''));
+            const sameDayAnchorAccs = anchoredAccs.filter(acc => cleanTxDate === (acc.balanceAnchorDate || ''));
+            const beforeHasCard = beforeAnchorAccs.some(a => a.accountType === 'credit_card');
+            return (
+              <>
+                {beforeAnchorAccs.length > 0 && (
+                  <div className="bg-[#0071E3]/10 border border-[#0071E3]/25 rounded-xl px-3 py-2 text-[11px] text-[#0071E3] dark:text-blue-300 leading-snug">
+                    Fecha anterior al balance fijado ({beforeAnchorAccs.map(a => `${a.name || a.category}: ${a.balanceAnchorDate}`).join(', ')}).{' '}
+                    {beforeHasCard
+                      ? 'Se guardará en el historial sin inflar ni alterar el balance inicial o deuda actual.'
+                      : 'Ajustará el Opening Balance automáticamente sin inflar el saldo actual.'}
+                  </div>
+                )}
+                {sameDayAnchorAccs.length > 0 && (
+                  <label className="flex items-start gap-2 bg-[#F5F5F7] dark:bg-[#2C2C2E]/60 border border-black/[0.06] dark:border-white/10 rounded-xl px-3 py-2 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={alreadyIncludedInAnchor}
+                      onChange={e => setAlreadyIncludedInAnchor(e.target.checked)}
+                      className="accent-[#0071E3] w-3.5 h-3.5 mt-0.5 shrink-0"
+                    />
+                    <span className="text-[11px] text-[#1D1D1F] dark:text-zinc-200 leading-snug">
+                      Ya incluido en el balance real fijado el <strong>{sameDayAnchorAccs[0].balanceAnchorDate}</strong> (no cambiar el saldo/deuda actual).
+                    </span>
+                  </label>
+                )}
+              </>
+            );
+          })()}
 
           <div>
             <label className="text-[11px] font-medium text-[#86868B] block mb-1">Notes (Optional)</label>

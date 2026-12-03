@@ -33,7 +33,8 @@
         "emailId": { "type": "string", "maxLength": 100 },
         "emailOutcome": { "type": "string", "maxLength": 20 },
         "emailContext": { "type": "string", "maxLength": 240 },
-        "statementCycle": { "type": "string", "maxLength": 20 }
+        "statementCycle": { "type": "string", "maxLength": 20 },
+        "alreadyIncludedInAnchor": { "type": "boolean" }
       }
     },
     "Budget": {
@@ -63,8 +64,10 @@
         "loanQuotas": { "type": "array" },
         "accountBalance": { "type": "number" },
         "openingBalance": { "type": "number" },
+        "balanceAnchorDate": { "type": "string", "maxLength": 20 },
         "cutoffDate": { "type": "string", "maxLength": 40 },
         "dueDate": { "type": "string", "maxLength": 40 },
+        "trackingStartCycle": { "type": "string", "maxLength": 20 },
         "order": { "type": "number" }
       }
     },

@@ -757,11 +757,18 @@ export default function StatementUploadModal({
 
       const normalizedRows = selectedDrafts.map(row => {
         const baseBudgetId = row.budgetId || defaultBudgetId;
+        const rowLabel = `${row.title || ''} ${row.category || ''}`;
+        const isRefundOrCashback =
+          /\b(?:cashback|reembolso|devoluci[oó]n|refund|nota\s+de\s+cr[eé]dito|revers[aeo]|credit\s+memo|bonificaci[oó]n)\b/i.test(
+            rowLabel
+          );
+        const looksLikeBillPayment =
+          !isRefundOrCashback && /\b(?:payment|pago|abono|transfer|debt)\b/i.test(rowLabel);
         const isCardPaymentRow = Boolean(
           isCreditCardTarget &&
-            (row.type === 'income' ||
-              row.isLoanPayment ||
-              (row.isTransfer && row.transferToBudgetId === baseBudgetId))
+            (row.isLoanPayment ||
+              (row.isTransfer && row.transferToBudgetId === baseBudgetId) ||
+              (row.type === 'income' && looksLikeBillPayment))
         );
         const rowCycle = cycleToAttach
           ? isCardPaymentRow
@@ -938,6 +945,19 @@ export default function StatementUploadModal({
                     )}
                   </div>
                 )}
+
+                {(selectedBudgetObj?.accountType === 'bank_account' ||
+                  selectedBudgetObj?.accountType === 'debit_account' ||
+                  selectedBudgetObj?.accountType === 'credit_card') &&
+                  selectedBudgetObj.balanceAnchorDate && (
+                    <div className="pt-1.5 border-t border-black/[0.06] dark:border-white/10">
+                      <p className="text-[10px] text-[#0071E3] dark:text-blue-300 leading-snug">
+                        {selectedBudgetObj.accountType === 'credit_card'
+                          ? `Balance inicial fijado al ${selectedBudgetObj.balanceAnchorDate}: los movimientos importados con fecha anterior quedarán en el historial sin inflar la deuda actual.`
+                          : `Saldo real fijado al ${selectedBudgetObj.balanceAnchorDate}: los movimientos importados con fecha anterior ajustarán el Opening Balance sin inflar tu saldo actual.`}
+                      </p>
+                    </div>
+                  )}
               </>
             )}
           </div>

@@ -12,6 +12,9 @@ export interface LoanQuota {
   isPaid: boolean;
   paidDate?: string;
   paymentTxId?: string;
+  paidAmount?: number;
+  paidPrincipalAmount?: number;
+  paidInterestAmount?: number;
 }
 
 export function calculateCreditCardMonthlyLimit(creditLimit: number, overdraftPercentage: number) {
@@ -200,71 +203,56 @@ export function allocateLoanPayment(params: {
   const today = (params.paymentDate || new Date().toISOString().split('T')[0]).slice(0, 20);
 
   if (unpaidQuotas.length > 0) {
-    const first = unpaidQuotas[0];
-    // 1) Payment closely matches a single quota (or multiple consecutive quotas)
-    let cumulativeAmt = 0;
-    let cumulativePrin = 0;
-    let cumulativeInt = 0;
+    let remainingPayment = amt;
+    let totalPrinPaid = 0;
+    let totalIntPaid = 0;
     const matchedIds: string[] = [];
+    const updatedQuotasMap = new Map<string, LoanQuota>(quotas.map(q => [q.id, { ...q }]));
 
     for (const q of unpaidQuotas) {
-      cumulativeAmt = Number((cumulativeAmt + (Number(q.amount) || 0)).toFixed(2));
-      cumulativePrin = Number((cumulativePrin + (Number(q.principalAmount) || 0)).toFixed(2));
-      cumulativeInt = Number((cumulativeInt + (Number(q.interestAmount) || 0)).toFixed(2));
+      if (remainingPayment <= 0.009) break;
+      const qPaid = Math.max(0, Number(q.paidAmount) || 0);
+      const qRem = Math.max(0, Number((q.amount - qPaid).toFixed(2)));
+      if (qRem <= 0) continue;
+
+      const paymentOnThisQuota = Math.min(remainingPayment, qRem);
+      const qPaidInt = Math.max(0, Number(q.paidInterestAmount) || 0);
+      const qRemInt = Math.max(0, Number((q.interestAmount - qPaidInt).toFixed(2)));
+      const intForQuota = Math.min(paymentOnThisQuota, qRemInt);
+      const prinForQuota = Math.max(0, Number((paymentOnThisQuota - intForQuota).toFixed(2)));
+
+      totalPrinPaid = Number((totalPrinPaid + prinForQuota).toFixed(2));
+      totalIntPaid = Number((totalIntPaid + intForQuota).toFixed(2));
       matchedIds.push(q.id);
 
-      if (Math.abs(amt - cumulativeAmt) <= 1.0) {
-        const finalPrin = Math.min(remPrin, cumulativePrin);
-        const updatedQuotas = quotas.map(item =>
-          matchedIds.includes(item.id)
-            ? {
-                ...item,
-                isPaid: true,
-                paidDate: today,
-                ...(params.paymentTxId ? { paymentTxId: params.paymentTxId } : {})
-              }
-            : item
-        );
-        return {
-          principalPaid: Number(finalPrin.toFixed(2)),
-          interestPaid: Number(cumulativeInt.toFixed(2)),
-          paidQuotaIds: matchedIds,
-          updatedQuotas
-        };
-      }
-      if (cumulativeAmt > amt + 1.0) break;
+      const newPaidAmt = Number((qPaid + paymentOnThisQuota).toFixed(2));
+      const newPaidInt = Number((qPaidInt + intForQuota).toFixed(2));
+      const newPaidPrin = Number(((Number(q.paidPrincipalAmount) || 0) + prinForQuota).toFixed(2));
+      const isNowPaid = newPaidAmt >= q.amount - 0.50;
+
+      updatedQuotasMap.set(q.id, {
+        ...q,
+        isPaid: isNowPaid,
+        paidAmount: isNowPaid ? q.amount : newPaidAmt,
+        paidInterestAmount: newPaidInt,
+        paidPrincipalAmount: newPaidPrin,
+        paidDate: today,
+        ...(params.paymentTxId ? { paymentTxId: params.paymentTxId } : {})
+      });
+
+      remainingPayment = Number((remainingPayment - paymentOnThisQuota).toFixed(2));
     }
 
-    // 2) Payment is larger than first quota (extra principal / abono a capital)
-    if (amt >= first.amount - 1.0) {
-      const interestPaid = Math.min(amt, Math.max(0, Number(first.interestAmount) || 0));
-      const principalPaid = Math.min(remPrin, Math.max(0, Number((amt - interestPaid).toFixed(2))));
-      const updatedQuotas = quotas.map(item =>
-        item.id === first.id
-          ? {
-              ...item,
-              isPaid: true,
-              paidDate: today,
-              ...(params.paymentTxId ? { paymentTxId: params.paymentTxId } : {})
-            }
-          : item
-      );
-      return {
-        principalPaid: Number(principalPaid.toFixed(2)),
-        interestPaid: Number(interestPaid.toFixed(2)),
-        paidQuotaIds: [first.id],
-        updatedQuotas
-      };
+    if (remainingPayment > 0.01) {
+      totalPrinPaid = Number((totalPrinPaid + remainingPayment).toFixed(2));
     }
+    const finalPrin = Math.min(remPrin, totalPrinPaid);
 
-    // 3) Partial payment (< next quota amount): applies to interest first, remainder to principal
-    const interestPaid = Math.min(amt, Math.max(0, Number(first.interestAmount) || 0));
-    const principalPaid = Math.min(remPrin, Math.max(0, Number((amt - interestPaid).toFixed(2))));
     return {
-      principalPaid: Number(principalPaid.toFixed(2)),
-      interestPaid: Number(interestPaid.toFixed(2)),
-      paidQuotaIds: [],
-      updatedQuotas: quotas
+      principalPaid: Number(finalPrin.toFixed(2)),
+      interestPaid: Number(totalIntPaid.toFixed(2)),
+      paidQuotaIds: matchedIds,
+      updatedQuotas: Array.from(updatedQuotasMap.values())
     };
   }
 
@@ -1291,13 +1279,51 @@ export interface AccountLike {
   accountType?: string;
   accountBalance?: number;
   openingBalance?: number;
+  balanceAnchorDate?: string;
   actualUsedAmount?: number;
   cutoffDate?: string;
+  trackingStartCycle?: string;
+}
+
+export function shouldRouteTransactionToOpeningBalance(
+  tx: { date?: string; alreadyIncludedInAnchor?: boolean },
+  account?: Pick<AccountLike, 'accountType' | 'balanceAnchorDate'> | null
+): boolean {
+  if (!account) return false;
+  if (account.accountType !== 'bank_account' && account.accountType !== 'debit_account') {
+    return false;
+  }
+  const cleanAnchor = (account.balanceAnchorDate || '').trim().slice(0, 10);
+  const cleanTxDate = (tx.date || '').trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanAnchor) || !/^\d{4}-\d{2}-\d{2}$/.test(cleanTxDate)) {
+    return false;
+  }
+  if (cleanTxDate < cleanAnchor) return true;
+  if (cleanTxDate === cleanAnchor && Boolean(tx.alreadyIncludedInAnchor)) return true;
+  return false;
+}
+
+export function isTransactionPreCardAnchor(
+  tx: { date?: string; alreadyIncludedInAnchor?: boolean },
+  account?: Pick<AccountLike, 'accountType' | 'balanceAnchorDate'> | null
+): boolean {
+  if (!account || account.accountType !== 'credit_card') {
+    return false;
+  }
+  const cleanAnchor = (account.balanceAnchorDate || '').trim().slice(0, 10);
+  const cleanTxDate = (tx.date || '').trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanAnchor) || !/^\d{4}-\d{2}-\d{2}$/.test(cleanTxDate)) {
+    return false;
+  }
+  if (cleanTxDate < cleanAnchor) return true;
+  if (cleanTxDate === cleanAnchor && Boolean(tx.alreadyIncludedInAnchor)) return true;
+  return false;
 }
 
 export interface LiquidAccountLedgerSummary<T = any> {
   openingBalance: number;
   currentBalance: number;
+  anchorDate: string | null;
   allTimeInflows: number;
   allTimeOutflows: number;
   allTimeLedgerNet: number;
@@ -1390,9 +1416,15 @@ export function calculateLiquidAccountLedgerSummary<
   const drift = Number((currentBalance - expectedBalance).toFixed(2));
   const hasDrift = Math.abs(drift) > 0.01;
 
+  const anchorDate =
+    account.balanceAnchorDate && /^\d{4}-\d{2}-\d{2}$/.test(account.balanceAnchorDate.trim().slice(0, 10))
+      ? account.balanceAnchorDate.trim().slice(0, 10)
+      : null;
+
   return {
     openingBalance,
     currentBalance,
+    anchorDate,
     allTimeInflows,
     allTimeOutflows,
     allTimeLedgerNet,
@@ -1413,6 +1445,16 @@ export interface CreditCardCycleSummary<T = any> {
   usedBalance: number;
   allTimeCharges: number;
   allTimePayments: number;
+  trackedCharges: number;
+  trackedPayments: number;
+  trackedLedgerDiff: number;
+  trackingStartCycle: string | null;
+  anchorDate: string | null;
+  isPreTrackingCycle: boolean;
+  isPreAnchorCycle: boolean;
+  preAnchorExcludedCountInCycle: number;
+  paymentsSettlingPreStartInTrackedWindow: number;
+  suggestedTrackingStartCycle: string | null;
   allTimeChargesCount: number;
   allTimeLedgerNetDebt: number;
   hasLedgerDrift: boolean;
@@ -1431,6 +1473,7 @@ export interface CreditCardCycleSummary<T = any> {
   paymentsMadeInWindowCount: number;
   paymentsInWindowForCurrentTotal: number;
   cycleChargesTotal: number;
+  cycleCreditsTotal: number;
   cyclePendingChargesTotal: number;
   statementBalanceAtCutoff: number;
   cyclePaymentsTotal: number;
@@ -1440,6 +1483,7 @@ export interface CreditCardCycleSummary<T = any> {
   cycleOwnNetRemaining: number;
   totalCycleBalanceDue: number;
   cardChargesInCycle: T[];
+  cardCreditsInCycle: T[];
   cardPaymentsInCycle: T[];
   cardPaymentsMadeInWindow: T[];
   postCutoffPaymentsForCycle: T[];
@@ -1469,6 +1513,7 @@ export function calculateCreditCardCycleSummary<
   T extends {
     id?: string;
     date?: string;
+    title?: string;
     amount: number;
     type?: string;
     category?: string;
@@ -1479,24 +1524,45 @@ export function calculateCreditCardCycleSummary<
     status?: string;
     emailOutcome?: string;
     statementCycle?: string;
+    alreadyIncludedInAnchor?: boolean;
   }
 >(
   card: AccountLike,
   cycleInfo: CreditCardCycleInfo | null,
   transactions: T[]
 ): CreditCardCycleSummary<T> {
+  const trackingStartCycle =
+    card.trackingStartCycle && /^\d{4}-\d{2}$/.test(card.trackingStartCycle.trim())
+      ? card.trackingStartCycle.trim()
+      : null;
+  const anchorDate =
+    card.balanceAnchorDate && /^\d{4}-\d{2}-\d{2}$/.test(card.balanceAnchorDate.trim().slice(0, 10))
+      ? card.balanceAnchorDate.trim().slice(0, 10)
+      : null;
   const hasExplicitOpening =
     card.openingBalance !== undefined &&
     card.openingBalance !== null &&
-    Number(card.openingBalance) > 0;
+    (Number(card.openingBalance) > 0 || anchorDate !== null || Boolean(trackingStartCycle));
   const explicitOpeningDebt = Math.max(0, Number((Number(card.openingBalance) || 0).toFixed(2)));
   const usedBalance = Math.max(0, Number((Number(card.actualUsedAmount) || 0).toFixed(2)));
+  const isPreTrackingCycle = Boolean(
+    trackingStartCycle && cycleInfo && cycleInfo.cycleKey < trackingStartCycle
+  );
+  const isPreAnchorCycle = Boolean(
+    anchorDate && cycleInfo && cycleInfo.cutoffDate <= anchorDate
+  );
+  const isHistoricalCycle = isPreTrackingCycle || isPreAnchorCycle;
 
   let allTimeCharges = 0;
   let allTimePayments = 0;
+  let trackedCharges = 0;
+  let trackedPayments = 0;
+  let paymentsSettlingPreStartInTrackedWindow = 0;
   let allTimeChargesCount = 0;
+  let preAnchorExcludedCountInCycle = 0;
 
   let priorCyclesCharges = 0;
+  let priorCyclesCredits = 0;
   let priorPaymentsBeforeWindow = 0;
   let paymentsInWindowForPrior = 0;
   let paymentsInWindowForCurrent = 0;
@@ -1507,6 +1573,7 @@ export function calculateCreditCardCycleSummary<
   const paymentsAppliedByCycle: Record<string, number> = {};
 
   const cardChargesInCycle: T[] = [];
+  const cardCreditsInCycle: T[] = [];
   const cardPaymentsInCycle: T[] = [];
   const cardPaymentsMadeInWindow: T[] = [];
   const postCutoffPaymentsForCycle: T[] = [];
@@ -1518,29 +1585,74 @@ export function calculateCreditCardCycleSummary<
 
     let isCardCharge = false;
     let isCardPayment = false;
+    let isCardCredit = false;
 
     if (t.isTransfer) {
       if (t.budgetId === card.id) isCardCharge = true;
       if (t.transferToBudgetId === card.id) isCardPayment = true;
     } else if (doesTransactionBelongToAccountDirect(t, card)) {
-      if (t.isLoanPayment || t.type === 'income') {
+      if (t.isLoanPayment) {
         isCardPayment = true;
+      } else if (t.type === 'income') {
+        const rawLabel = `${t.title || ''} ${t.category || ''}`;
+        const isRefundOrCashback =
+          t.emailOutcome === 'reversed' ||
+          /\b(?:cashback|reembolso|devoluci[oó]n|refund|nota\s+de\s+cr[eé]dito|revers[aeo]|credit\s+memo|bonificaci[oó]n)\b/i.test(
+            rawLabel
+          );
+        const looksLikeBillPayment =
+          !isRefundOrCashback &&
+          /\b(?:payment|pago|abono|transfer|debt)\b/i.test(rawLabel);
+        if (looksLikeBillPayment) {
+          isCardPayment = true;
+        } else {
+          isCardCredit = true;
+        }
       } else {
         isCardCharge = true;
       }
     }
 
-    if (!isCardCharge && !isCardPayment) continue;
+    if (!isCardCharge && !isCardPayment && !isCardCredit) continue;
+
+    const isPreAnchor = isTransactionPreCardAnchor(t, card);
 
     if (isCardCharge) {
       allTimeCharges += amt;
       allTimeChargesCount += 1;
-      const chargeKey = getTransactionCreditCardCycleKey(t.date || '', resolvedCutoffDay, t.statementCycle);
-      chargesByCycle[chargeKey] = (chargesByCycle[chargeKey] || 0) + amt;
+      if (!isPreAnchor) {
+        const chargeKey = getTransactionCreditCardCycleKey(t.date || '', resolvedCutoffDay, t.statementCycle);
+        chargesByCycle[chargeKey] = (chargesByCycle[chargeKey] || 0) + amt;
+        if (!trackingStartCycle || chargeKey >= trackingStartCycle) {
+          trackedCharges += amt;
+        }
+      }
+    } else if (isCardCredit) {
+      allTimeCharges -= amt;
+      if (!isPreAnchor) {
+        const creditKey = getTransactionCreditCardCycleKey(t.date || '', resolvedCutoffDay, t.statementCycle);
+        chargesByCycle[creditKey] = (chargesByCycle[creditKey] || 0) - amt;
+        if (!trackingStartCycle || creditKey >= trackingStartCycle) {
+          trackedCharges -= amt;
+        }
+      }
     } else if (isCardPayment) {
       allTimePayments += amt;
-      const appliedKeyAll = getCreditCardPaymentAppliedCycleKey(t.date || '', resolvedCutoffDay, t.statementCycle);
-      paymentsAppliedByCycle[appliedKeyAll] = (paymentsAppliedByCycle[appliedKeyAll] || 0) + amt;
+      if (!isPreAnchor) {
+        const dateWindowKeyAll = getTransactionCreditCardCycleKey(t.date || '', resolvedCutoffDay);
+        const appliedKeyAll = getCreditCardPaymentAppliedCycleKey(t.date || '', resolvedCutoffDay, t.statementCycle);
+        paymentsAppliedByCycle[appliedKeyAll] = (paymentsAppliedByCycle[appliedKeyAll] || 0) + amt;
+        const inTrackedPeriod =
+          !trackingStartCycle ||
+          dateWindowKeyAll >= trackingStartCycle ||
+          appliedKeyAll >= trackingStartCycle;
+        if (inTrackedPeriod) {
+          trackedPayments += amt;
+          if (trackingStartCycle && appliedKeyAll < trackingStartCycle) {
+            paymentsSettlingPreStartInTrackedWindow += amt;
+          }
+        }
+      }
     }
 
     if (!cycleInfo) continue;
@@ -1551,10 +1663,41 @@ export function calculateCreditCardCycleSummary<
         cycleInfo.cutoffDay,
         t.statementCycle
       );
-      if (txCycleKey < cycleInfo.cycleKey) {
+      if (txCycleKey === cycleInfo.cycleKey) {
+        if (!isHistoricalCycle && isPreAnchor) {
+          preAnchorExcludedCountInCycle += 1;
+        } else {
+          cardChargesInCycle.push(t);
+        }
+      } else if (
+        !isHistoricalCycle &&
+        !isPreAnchor &&
+        txCycleKey < cycleInfo.cycleKey &&
+        (!trackingStartCycle || txCycleKey >= trackingStartCycle)
+      ) {
         priorCyclesCharges += amt;
-      } else if (txCycleKey === cycleInfo.cycleKey) {
-        cardChargesInCycle.push(t);
+      }
+    }
+
+    if (isCardCredit) {
+      const txCycleKey = getTransactionCreditCardCycleKey(
+        t.date || '',
+        cycleInfo.cutoffDay,
+        t.statementCycle
+      );
+      if (txCycleKey === cycleInfo.cycleKey) {
+        if (!isHistoricalCycle && isPreAnchor) {
+          preAnchorExcludedCountInCycle += 1;
+        } else {
+          cardCreditsInCycle.push(t);
+        }
+      } else if (
+        !isHistoricalCycle &&
+        !isPreAnchor &&
+        txCycleKey < cycleInfo.cycleKey &&
+        (!trackingStartCycle || txCycleKey >= trackingStartCycle)
+      ) {
+        priorCyclesCredits += amt;
       }
     }
 
@@ -1566,26 +1709,40 @@ export function calculateCreditCardCycleSummary<
         t.statementCycle
       );
 
+      if (!isHistoricalCycle && isPreAnchor) {
+        if (dateWindowKey === cycleInfo.cycleKey || appliedCycleKey === cycleInfo.cycleKey) {
+          preAnchorExcludedCountInCycle += 1;
+        }
+        continue;
+      }
+
       if (dateWindowKey === cycleInfo.cycleKey) {
         cardPaymentsMadeInWindow.push(t);
       }
 
-      if (appliedCycleKey < cycleInfo.cycleKey) {
+      if (appliedCycleKey === cycleInfo.cycleKey) {
+        cardPaymentsInCycle.push(t);
+        if (dateWindowKey > cycleInfo.cycleKey) {
+          postCutoffPaymentsForCycleSum += amt;
+          postCutoffPaymentsForCycle.push(t);
+        } else if (
+          !isHistoricalCycle &&
+          dateWindowKey === cycleInfo.cycleKey &&
+          (!trackingStartCycle || dateWindowKey >= trackingStartCycle || appliedCycleKey >= trackingStartCycle)
+        ) {
+          paymentsInWindowForCurrent += amt;
+        }
+      } else if (
+        !isHistoricalCycle &&
+        appliedCycleKey < cycleInfo.cycleKey &&
+        (!trackingStartCycle || dateWindowKey >= trackingStartCycle || appliedCycleKey >= trackingStartCycle)
+      ) {
         if (dateWindowKey < cycleInfo.cycleKey) {
           priorPaymentsBeforeWindow += amt;
         } else if (dateWindowKey === cycleInfo.cycleKey) {
           paymentsInWindowForPrior += amt;
         } else {
-          // Late override payment entered in K+1 specifically targeted to < K
           priorPaymentsBeforeWindow += amt;
-        }
-      } else if (appliedCycleKey === cycleInfo.cycleKey) {
-        cardPaymentsInCycle.push(t);
-        if (dateWindowKey === cycleInfo.cycleKey) {
-          paymentsInWindowForCurrent += amt;
-        } else if (dateWindowKey > cycleInfo.cycleKey) {
-          postCutoffPaymentsForCycleSum += amt;
-          postCutoffPaymentsForCycle.push(t);
         }
       }
     }
@@ -1593,44 +1750,138 @@ export function calculateCreditCardCycleSummary<
 
   const cleanAllTimeCharges = Number(allTimeCharges.toFixed(2));
   const cleanAllTimePayments = Number(allTimePayments.toFixed(2));
+  const cleanTrackedCharges = Number(trackedCharges.toFixed(2));
+  const cleanTrackedPayments = Number(trackedPayments.toFixed(2));
+  const cleanPaymentsSettlingPreStart = Number(paymentsSettlingPreStartInTrackedWindow.toFixed(2));
+  const trackedLedgerDiff = Number((cleanTrackedCharges - cleanTrackedPayments).toFixed(2));
+
   const impliedPriorDebt = Math.max(
     0,
-    Number((usedBalance - (cleanAllTimeCharges - cleanAllTimePayments)).toFixed(2))
+    Number((usedBalance - trackedLedgerDiff).toFixed(2))
   );
   const effectiveOpeningDebt = hasExplicitOpening ? explicitOpeningDebt : impliedPriorDebt;
   const untrackedPriorDebt = !hasExplicitOpening && impliedPriorDebt > 0 ? impliedPriorDebt : 0;
 
   const allTimeLedgerNetDebt = Math.max(
     0,
-    Number((explicitOpeningDebt + cleanAllTimeCharges - cleanAllTimePayments).toFixed(2))
+    Number((explicitOpeningDebt + trackedLedgerDiff).toFixed(2))
   );
   const hasLedgerDrift = Math.abs(usedBalance - allTimeLedgerNetDebt) > 0.01;
 
-  // Detect unregistered prior cycle charges when payments exceed cumulative registered charges at any early cycle
+  // Detect unregistered prior cycle charges & suggest the first complete cycle boundary
   let unregisteredFirstCycleShortfall = 0;
   let unregisteredFirstCycleKey: string | null = null;
-  if (effectiveOpeningDebt <= 0.01) {
+  let suggestedTrackingStartCycle: string | null = null;
+
+  if (!trackingStartCycle) {
     const allCycleKeys = Array.from(
       new Set([...Object.keys(chargesByCycle), ...Object.keys(paymentsAppliedByCycle)])
     ).sort();
     let cumCharges = 0;
     let cumPayments = 0;
+    let maxRawShortfall = 0;
+    let lastShortfallKey: string | null = null;
     for (const k of allCycleKeys) {
       cumCharges += chargesByCycle[k] || 0;
       cumPayments += paymentsAppliedByCycle[k] || 0;
       const diffShortfall = Number((cumPayments - cumCharges).toFixed(2));
-      if (diffShortfall > unregisteredFirstCycleShortfall + 0.01) {
-        unregisteredFirstCycleShortfall = diffShortfall;
-        unregisteredFirstCycleKey = k;
+      if (diffShortfall > maxRawShortfall + 0.01) {
+        maxRawShortfall = diffShortfall;
+        lastShortfallKey = k;
       }
     }
+    if (lastShortfallKey) {
+      suggestedTrackingStartCycle = shiftMonthKey(lastShortfallKey, 1);
+    }
+    if (effectiveOpeningDebt <= 0.01 && maxRawShortfall > 0) {
+      unregisteredFirstCycleShortfall = maxRawShortfall;
+      unregisteredFirstCycleKey = lastShortfallKey;
+    }
+  } else if (effectiveOpeningDebt + 0.01 < cleanPaymentsSettlingPreStart) {
+    unregisteredFirstCycleShortfall = Number(
+      (cleanPaymentsSettlingPreStart - effectiveOpeningDebt).toFixed(2)
+    );
+    unregisteredFirstCycleKey = shiftMonthKey(trackingStartCycle, -1);
   }
 
-  const cleanPriorCharges = Number(priorCyclesCharges.toFixed(2));
+  const cleanPriorCharges = Number((priorCyclesCharges - priorCyclesCredits).toFixed(2));
   const cleanPriorPaymentsBeforeWindow = Number(priorPaymentsBeforeWindow.toFixed(2));
   const cleanPaymentsInWindowForPrior = Number(paymentsInWindowForPrior.toFixed(2));
   const cleanPaymentsInWindowForCurrent = Number(paymentsInWindowForCurrent.toFixed(2));
   const cleanPostCutoffPayments = Number(postCutoffPaymentsForCycleSum.toFixed(2));
+
+  const cycleChargesTotal = Number(
+    cardChargesInCycle.reduce((s, t) => s + Math.abs(Number(t.amount) || 0), 0).toFixed(2)
+  );
+  const cycleCreditsTotal = Number(
+    cardCreditsInCycle.reduce((s, t) => s + Math.abs(Number(t.amount) || 0), 0).toFixed(2)
+  );
+  const cyclePendingChargesTotal = Number(
+    cardChargesInCycle
+      .filter(t => t.status === 'pending')
+      .reduce((s, t) => s + Math.abs(Number(t.amount) || 0), 0)
+      .toFixed(2)
+  );
+  const cyclePaymentsTotal = Number(
+    cardPaymentsInCycle.reduce((s, t) => s + Math.abs(Number(t.amount) || 0), 0).toFixed(2)
+  );
+  const preTrackingWindowPayments = Number(
+    cardPaymentsMadeInWindow.reduce((s, t) => s + Math.abs(Number(t.amount) || 0), 0).toFixed(2)
+  );
+
+  if (isHistoricalCycle) {
+    const netPreCharges = Math.max(0, Number((cycleChargesTotal - cycleCreditsTotal).toFixed(2)));
+    const remainingPre = Math.max(0, Number((netPreCharges - cyclePaymentsTotal).toFixed(2)));
+    return {
+      openingDebt: effectiveOpeningDebt,
+      explicitOpeningDebt,
+      usedBalance,
+      allTimeCharges: cleanAllTimeCharges,
+      allTimePayments: cleanAllTimePayments,
+      trackedCharges: cleanTrackedCharges,
+      trackedPayments: cleanTrackedPayments,
+      trackedLedgerDiff,
+      trackingStartCycle,
+      anchorDate,
+      isPreTrackingCycle,
+      isPreAnchorCycle,
+      preAnchorExcludedCountInCycle,
+      paymentsSettlingPreStartInTrackedWindow: cleanPaymentsSettlingPreStart,
+      suggestedTrackingStartCycle,
+      allTimeChargesCount,
+      allTimeLedgerNetDebt,
+      hasLedgerDrift,
+      untrackedPriorDebt,
+      unregisteredFirstCycleShortfall,
+      unregisteredFirstCycleKey,
+      previousStatementBalance: 0,
+      priorCyclesCharges: 0,
+      priorCyclesPayments: 0,
+      priorUnpaidAtCycleStart: 0,
+      priorUnpaidRemaining: 0,
+      priorCreditCarryover: 0,
+      paymentsAppliedToPrior: 0,
+      paymentsMadeInWindowTotal: preTrackingWindowPayments,
+      paymentsMadeInWindowCount: cardPaymentsMadeInWindow.length,
+      paymentsInWindowForCurrentTotal: 0,
+      cycleChargesTotal,
+      cycleCreditsTotal,
+      cyclePendingChargesTotal,
+      statementBalanceAtCutoff: netPreCharges,
+      cyclePaymentsTotal,
+      postCutoffPaymentsTotal: cleanPostCutoffPayments,
+      remainingStatementDue: remainingPre,
+      gracePaymentsTotal: 0,
+      cycleOwnNetRemaining: remainingPre,
+      totalCycleBalanceDue: remainingPre,
+      cardChargesInCycle,
+      cardCreditsInCycle,
+      cardPaymentsInCycle,
+      cardPaymentsMadeInWindow,
+      postCutoffPaymentsForCycle,
+      postCutoffPaymentsTowardDue: []
+    };
+  }
 
   // 1. Closing statement balance of cycle K-1 (carried into cycle K at start)
   const rawPrevCutoffNet = Number(
@@ -1646,33 +1897,20 @@ export function calculateCreditCardCycleSummary<
     Math.min(previousStatementBalance, cleanPaymentsInWindowForPrior).toFixed(2)
   );
 
-  // 3. Cycle K's own new purchases and statement closing balance at cutoff
-  const cycleChargesTotal = Number(
-    cardChargesInCycle.reduce((s, t) => s + Math.abs(Number(t.amount) || 0), 0).toFixed(2)
-  );
-  const cyclePendingChargesTotal = Number(
-    cardChargesInCycle
-      .filter(t => t.status === 'pending')
-      .reduce((s, t) => s + Math.abs(Number(t.amount) || 0), 0)
-      .toFixed(2)
-  );
-
+  // 3. Cycle K's own new purchases (minus cycle refunds/cashback) and statement closing balance at cutoff
   const rawStatementAtCutoff = Number(
-    (rollingPriorNet + cycleChargesTotal - cleanPaymentsInWindowForCurrent).toFixed(2)
+    (rollingPriorNet + cycleChargesTotal - cycleCreditsTotal - cleanPaymentsInWindowForCurrent).toFixed(2)
   );
   const statementBalanceAtCutoff = Math.max(0, rawStatementAtCutoff);
 
   // 4. Post-cutoff settlement (payments made in K+1 settling cycle K)
-  const cyclePaymentsTotal = Number(
-    cardPaymentsInCycle.reduce((s, t) => s + Math.abs(Number(t.amount) || 0), 0).toFixed(2)
-  );
   const remainingStatementDue = Math.max(
     0,
     Number((rawStatementAtCutoff - cleanPostCutoffPayments).toFixed(2))
   );
   const cycleOwnNetRemaining = Math.max(
     0,
-    Number((cycleChargesTotal - priorCreditCarryover - cyclePaymentsTotal).toFixed(2))
+    Number((cycleChargesTotal - cycleCreditsTotal - priorCreditCarryover - cyclePaymentsTotal).toFixed(2))
   );
 
   return {
@@ -1681,6 +1919,16 @@ export function calculateCreditCardCycleSummary<
     usedBalance,
     allTimeCharges: cleanAllTimeCharges,
     allTimePayments: cleanAllTimePayments,
+    trackedCharges: cleanTrackedCharges,
+    trackedPayments: cleanTrackedPayments,
+    trackedLedgerDiff,
+    trackingStartCycle,
+    anchorDate,
+    isPreTrackingCycle: false,
+    isPreAnchorCycle: false,
+    preAnchorExcludedCountInCycle,
+    paymentsSettlingPreStartInTrackedWindow: cleanPaymentsSettlingPreStart,
+    suggestedTrackingStartCycle,
     allTimeChargesCount,
     allTimeLedgerNetDebt,
     hasLedgerDrift,
@@ -1698,6 +1946,7 @@ export function calculateCreditCardCycleSummary<
     paymentsMadeInWindowCount: cardPaymentsMadeInWindow.length,
     paymentsInWindowForCurrentTotal: cleanPaymentsInWindowForCurrent,
     cycleChargesTotal,
+    cycleCreditsTotal,
     cyclePendingChargesTotal,
     statementBalanceAtCutoff,
     cyclePaymentsTotal,
@@ -1707,6 +1956,7 @@ export function calculateCreditCardCycleSummary<
     cycleOwnNetRemaining,
     totalCycleBalanceDue: remainingStatementDue,
     cardChargesInCycle,
+    cardCreditsInCycle,
     cardPaymentsInCycle,
     cardPaymentsMadeInWindow,
     postCutoffPaymentsForCycle,

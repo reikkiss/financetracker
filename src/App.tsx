@@ -23,6 +23,7 @@ import {
   setDoc,
   updateDoc,
   deleteDoc,
+  deleteField,
   writeBatch,
   query,
   where
@@ -47,7 +48,10 @@ import {
   getTransactionExpenseCategory,
   calculateLiquidAccountLedgerSummary,
   calculateCreditCardCycleSummary,
-  doesTransactionBelongToAccountDirect
+  doesTransactionBelongToAccountDirect,
+  getTodayIsoLocal,
+  shouldRouteTransactionToOpeningBalance,
+  isTransactionPreCardAnchor
 } from './utils/financeMath';
 import TransactionsPage from './components/TransactionsPage';
 import SettingsPage from './components/SettingsPage';
@@ -59,6 +63,7 @@ import EditBudgetModal from './components/EditBudgetModal';
 import TransferModal from './components/TransferModal';
 import LinkTransferModal from './components/LinkTransferModal';
 import AutoLinkTransfersModal from './components/AutoLinkTransfersModal';
+import PayLoanQuotaModal, { PayLoanQuotaPayload } from './components/PayLoanQuotaModal';
 import AiAdvisorModal from './components/AiAdvisorModal';
 import { getApiUrl } from './utils/apiConfig';
 
@@ -166,6 +171,7 @@ export interface Transaction {
   emailOutcome?: 'approved' | 'declined' | 'reversed';
   emailContext?: string;
   statementCycle?: string;
+  alreadyIncludedInAnchor?: boolean;
 }
 
 const CATEGORIES = [
@@ -215,6 +221,10 @@ export default function App() {
 
   const [isTransferOpen, setIsTransferOpen] = useState(false);
   const [transferInitialFromId, setTransferInitialFromId] = useState<string | undefined>(undefined);
+  const [transferInitialToId, setTransferInitialToId] = useState<string | undefined>(undefined);
+  const [transferInitialAmount, setTransferInitialAmount] = useState<number | undefined>(undefined);
+  const [transferInitialTitle, setTransferInitialTitle] = useState<string | undefined>(undefined);
+  const [payLoanQuotaState, setPayLoanQuotaState] = useState<{ loan: Budget; quota: LoanQuota } | null>(null);
   const [linkTransferState, setLinkTransferState] = useState<{ primary: Transaction; partner?: Transaction | null } | null>(null);
   const [isAutoLinkOpen, setIsAutoLinkOpen] = useState(false);
 
@@ -552,25 +562,39 @@ export default function App() {
       };
     };
 
+    const applyLiquidDelta = (acc: Budget, delta: number) => {
+      if (shouldRouteTransactionToOpeningBalance(tx, acc)) {
+        acc.openingBalance = Number(((acc.openingBalance || 0) - delta).toFixed(2));
+      } else {
+        acc.accountBalance = Number(((acc.accountBalance || 0) + delta).toFixed(2));
+      }
+      touchedIds.add(acc.id);
+    };
+
     if (tx.isTransfer && tx.budgetId && tx.transferToBudgetId && tx.budgetId !== tx.transferToBudgetId) {
       const src = working.find(b => b.id === tx.budgetId);
       const dst = working.find(b => b.id === tx.transferToBudgetId);
       if (src) {
         if (isLiquid(src)) {
-          src.accountBalance = Number(((src.accountBalance || 0) - amt).toFixed(2));
-          touchedIds.add(src.id);
-        } else if (isCreditCard(src) || isLoan(src)) {
+          applyLiquidDelta(src, -amt);
+        } else if (isCreditCard(src)) {
+          if (!isTransactionPreCardAnchor(tx, src)) {
+            src.actualUsedAmount = Math.max(0, Number(((src.actualUsedAmount || 0) + amt).toFixed(2)));
+            touchedIds.add(src.id);
+          }
+        } else if (isLoan(src)) {
           src.actualUsedAmount = Math.max(0, Number(((src.actualUsedAmount || 0) + amt).toFixed(2)));
           touchedIds.add(src.id);
         }
       }
       if (dst) {
         if (isLiquid(dst)) {
-          dst.accountBalance = Number(((dst.accountBalance || 0) + amt).toFixed(2));
-          touchedIds.add(dst.id);
+          applyLiquidDelta(dst, amt);
         } else if (isCreditCard(dst)) {
-          dst.actualUsedAmount = Math.max(0, Number(((dst.actualUsedAmount || 0) - amt).toFixed(2)));
-          touchedIds.add(dst.id);
+          if (!isTransactionPreCardAnchor(tx, dst)) {
+            dst.actualUsedAmount = Math.max(0, Number(((dst.actualUsedAmount || 0) - amt).toFixed(2)));
+            touchedIds.add(dst.id);
+          }
         } else if (isLoan(dst)) {
           applyLoanPaymentToTarget(dst);
         }
@@ -589,12 +613,13 @@ export default function App() {
 
     if (isLiquid(b)) {
       const delta = tx.type === 'income' ? amt : -amt;
-      b.accountBalance = Number(((b.accountBalance || 0) + delta).toFixed(2));
-      touchedIds.add(b.id);
+      applyLiquidDelta(b, delta);
     } else if (isCreditCard(b)) {
-      const delta = tx.isLoanPayment || tx.type === 'income' ? -amt : amt;
-      b.actualUsedAmount = Math.max(0, Number(((b.actualUsedAmount || 0) + delta).toFixed(2)));
-      touchedIds.add(b.id);
+      if (!isTransactionPreCardAnchor(tx, b)) {
+        const delta = tx.isLoanPayment || tx.type === 'income' ? -amt : amt;
+        b.actualUsedAmount = Math.max(0, Number(((b.actualUsedAmount || 0) + delta).toFixed(2)));
+        touchedIds.add(b.id);
+      }
     } else if (isLoan(b)) {
       if (tx.isLoanPayment || tx.type === 'income') {
         applyLoanPaymentToTarget(b);
@@ -624,6 +649,15 @@ export default function App() {
     const isCreditCard = (b?: Budget) => b?.accountType === 'credit_card';
     const isLoan = (b?: Budget) => b?.accountType === 'loan';
 
+    const revertLiquidDelta = (acc: Budget, originalDelta: number) => {
+      if (shouldRouteTransactionToOpeningBalance(tx, acc)) {
+        acc.openingBalance = Number(((acc.openingBalance || 0) + originalDelta).toFixed(2));
+      } else {
+        acc.accountBalance = Number(((acc.accountBalance || 0) - originalDelta).toFixed(2));
+      }
+      touchedIds.add(acc.id);
+    };
+
     const revertLoanPaymentOnTarget = (loanBudget: Budget) => {
       const principalToRestore =
         tx.loanPrincipalPaid !== undefined ? Number(tx.loanPrincipalPaid) || 0 : amt;
@@ -642,20 +676,25 @@ export default function App() {
       const dst = working.find(b => b.id === tx.transferToBudgetId);
       if (src) {
         if (isLiquid(src)) {
-          src.accountBalance = Number(((src.accountBalance || 0) + amt).toFixed(2));
-          touchedIds.add(src.id);
-        } else if (isCreditCard(src) || isLoan(src)) {
+          revertLiquidDelta(src, -amt);
+        } else if (isCreditCard(src)) {
+          if (!isTransactionPreCardAnchor(tx, src)) {
+            src.actualUsedAmount = Math.max(0, Number(((src.actualUsedAmount || 0) - amt).toFixed(2)));
+            touchedIds.add(src.id);
+          }
+        } else if (isLoan(src)) {
           src.actualUsedAmount = Math.max(0, Number(((src.actualUsedAmount || 0) - amt).toFixed(2)));
           touchedIds.add(src.id);
         }
       }
       if (dst) {
         if (isLiquid(dst)) {
-          dst.accountBalance = Number(((dst.accountBalance || 0) - amt).toFixed(2));
-          touchedIds.add(dst.id);
+          revertLiquidDelta(dst, amt);
         } else if (isCreditCard(dst)) {
-          dst.actualUsedAmount = Math.max(0, Number(((dst.actualUsedAmount || 0) + amt).toFixed(2)));
-          touchedIds.add(dst.id);
+          if (!isTransactionPreCardAnchor(tx, dst)) {
+            dst.actualUsedAmount = Math.max(0, Number(((dst.actualUsedAmount || 0) + amt).toFixed(2)));
+            touchedIds.add(dst.id);
+          }
         } else if (isLoan(dst)) {
           revertLoanPaymentOnTarget(dst);
         }
@@ -673,13 +712,14 @@ export default function App() {
     if (!b) return { nextBudgets: budgetList, touchedIds: [] };
 
     if (isLiquid(b)) {
-      const delta = tx.type === 'income' ? -amt : amt;
-      b.accountBalance = Number(((b.accountBalance || 0) + delta).toFixed(2));
-      touchedIds.add(b.id);
+      const originalDelta = tx.type === 'income' ? amt : -amt;
+      revertLiquidDelta(b, originalDelta);
     } else if (isCreditCard(b)) {
-      const delta = tx.isLoanPayment || tx.type === 'income' ? amt : -amt;
-      b.actualUsedAmount = Math.max(0, Number(((b.actualUsedAmount || 0) + delta).toFixed(2)));
-      touchedIds.add(b.id);
+      if (!isTransactionPreCardAnchor(tx, b)) {
+        const delta = tx.isLoanPayment || tx.type === 'income' ? amt : -amt;
+        b.actualUsedAmount = Math.max(0, Number(((b.actualUsedAmount || 0) + delta).toFixed(2)));
+        touchedIds.add(b.id);
+      }
     } else if (isLoan(b)) {
       if (tx.isLoanPayment || tx.type === 'income') {
         revertLoanPaymentOnTarget(b);
@@ -763,29 +803,49 @@ export default function App() {
 
   const handleDeleteTx = async (id: string) => {
     const targetTx = transactions.find(t => t.id === id);
-    try {
-      await deleteDoc(doc(db, 'transactions', id));
-    } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `transactions/${id}`);
-      return;
+
+    // Optimistically remove from state immediately
+    setTransactions(prev => prev.filter(t => t.id !== id));
+    if (editingTx?.id === id) {
+      setEditingTx(null);
     }
 
+    // Revert account balances/quotas in memory and persist
     if (targetTx) {
       const { nextBudgets, touchedIds } = revertSingleTxInMemory(targetTx, budgets);
       if (touchedIds.length > 0) {
-        await persistTouchedBudgets(touchedIds, nextBudgets);
+        setBudgets(nextBudgets);
+        try {
+          await persistTouchedBudgets(touchedIds, nextBudgets);
+        } catch (err) {
+          console.error('Failed to update accounts on transaction deletion:', err);
+        }
       }
     }
-    setTransactions(prev => prev.filter(t => t.id !== id));
+
+    // Delete document from Firestore
+    try {
+      await deleteDoc(doc(db, 'transactions', id));
+    } catch (err) {
+      console.warn(`Firestore deleteDoc encountered an issue for transactions/${id}:`, err);
+    }
   };
 
   const handleOpenEditTx = (t: Transaction) => {
     setEditingTx(t);
   };
 
-  const handleOpenTransfer = (fromBudget?: Budget) => {
+  const handleOpenTransfer = (
+    fromBudget?: Budget,
+    toBudgetId?: string,
+    initialAmount?: number,
+    initialTitle?: string
+  ) => {
     if (budgets.length < 2) return;
     setTransferInitialFromId(fromBudget?.id);
+    setTransferInitialToId(toBudgetId);
+    setTransferInitialAmount(initialAmount);
+    setTransferInitialTitle(initialTitle);
     setIsTransferOpen(true);
   };
 
@@ -795,7 +855,8 @@ export default function App() {
     amount,
     date,
     title,
-    notes
+    notes,
+    alreadyIncludedInAnchor
   }: {
     fromBudgetId: string;
     toBudgetId: string;
@@ -803,6 +864,7 @@ export default function App() {
     date: string;
     title?: string;
     notes?: string;
+    alreadyIncludedInAnchor?: boolean;
   }) => {
     if (!firebaseUser || !fromBudgetId || !toBudgetId || fromBudgetId === toBudgetId) return;
     const toAcc = budgets.find(b => b.id === toBudgetId);
@@ -827,6 +889,7 @@ export default function App() {
       transferToBudgetId: toBudgetId.slice(0, 50),
       isTransfer: true,
       isLoanPayment: isPayingDebt,
+      ...(alreadyIncludedInAnchor ? { alreadyIncludedInAnchor: true } : {}),
       status: 'cleared' as const
     });
 
@@ -1392,6 +1455,9 @@ export default function App() {
           principalAmount: q.principalAmount,
           interestAmount: q.interestAmount,
           remainingBalance: q.remainingBalance,
+          paidAmount: 0,
+          paidPrincipalAmount: 0,
+          paidInterestAmount: 0,
           isPaid: false
         };
       });
@@ -1416,97 +1482,128 @@ export default function App() {
       return;
     }
 
-    let workingTarget = target;
-    let partialAlreadyInt = 0;
-    const partialTxUpdates: Record<string, Transaction> = {};
+    // Open PayLoanQuotaModal to allow user to select exact amount (full or partial) and source account
+    setPayLoanQuotaState({ loan: target, quota });
+  };
 
-    if (unlinked.length > 0) {
-      const reconciled = await reconcileUnlinkedPaymentsForLoan(target, unlinked);
-      if (reconciled) {
-        workingTarget = reconciled.updatedBudget;
-        for (const ut of unlinked) {
-          const updatedUt = reconciled.updatedTxMap[ut.id] || ut;
-          partialAlreadyInt = Number((partialAlreadyInt + (Number(updatedUt.loanInterestPaid) || 0)).toFixed(2));
-          partialTxUpdates[updatedUt.id] = { ...updatedUt, paidQuotaIds: [quota.id] };
-        }
-      }
-    }
+  const handlePayLoanQuota = async ({
+    loanId,
+    quotaId,
+    amount,
+    sourceBudgetId,
+    date,
+    notes
+  }: PayLoanQuotaPayload) => {
+    if (!firebaseUser) return;
+    const targetLoan = budgets.find(b => b.id === loanId);
+    if (!targetLoan || targetLoan.accountType !== 'loan' || !targetLoan.loanQuotas) return;
+    const targetQuota = targetLoan.loanQuotas.find(q => q.id === quotaId);
+    if (!targetQuota) return;
 
-    const remainingCashDue = Math.max(0.01, Number((quota.amount - unlinkedTotal).toFixed(2)));
-    const remainingInt = Math.min(
-      remainingCashDue,
-      Math.max(0, Number((quota.interestAmount - partialAlreadyInt).toFixed(2)))
-    );
-    const workingCurrentUsed = Number(workingTarget.actualUsedAmount ?? workingTarget.creditLimit ?? 0);
-    const remainingPrin = Math.min(
-      workingCurrentUsed,
-      Math.max(0, Number((remainingCashDue - remainingInt).toFixed(2)))
-    );
+    const amt = Math.abs(Number(amount) || 0);
+    if (amt <= 0) return;
 
+    const todayIso = (date || getTodayIsoLocal()).slice(0, 20);
     const txId = `tx_q_${Date.now()}`;
-    const newTx: Transaction = {
-      id: txId,
-      userId: firebaseUser.uid,
-      title: `Quota #${quota.quotaNumber} - ${workingTarget.name || workingTarget.category}`.slice(0, 200),
-      amount: remainingCashDue,
-      type: 'expense',
-      category: (workingTarget.category || workingTarget.name || 'Loan').slice(0, 50),
-      date: today.slice(0, 20),
-      notes: (
-        unlinkedTotal > 0
-          ? `Remaining for quota #${quota.quotaNumber} after ${unlinkedTotal.toFixed(2)} transferred (Prin: ${remainingPrin.toFixed(2)}, Int: ${remainingInt.toFixed(2)})`
-          : `Loan quota #${quota.quotaNumber} (Principal: ${remainingPrin.toFixed(2)}, Interest: ${remainingInt.toFixed(2)})`
-      ).slice(0, 500),
-      budgetId: workingTarget.id.slice(0, 50),
-      isLoanPayment: true,
-      loanPrincipalPaid: remainingPrin,
-      loanInterestPaid: remainingInt,
-      paidQuotaIds: [quota.id],
-      status: 'cleared'
-    };
 
-    try {
-      await setDoc(doc(db, 'transactions', txId), stripUndefined(newTx));
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `transactions/${txId}`);
-      return;
-    }
+    // Split for this quota
+    const existingPaid = Number(targetQuota.paidAmount || 0);
+    const existingInterest = Number(targetQuota.paidInterestAmount || 0);
+    const existingPrincipal = Number(targetQuota.paidPrincipalAmount || 0);
 
-    for (const patchedPartial of Object.values(partialTxUpdates)) {
-      try {
-        await setDoc(doc(db, 'transactions', patchedPartial.id), stripUndefined(patchedPartial));
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `transactions/${patchedPartial.id}`);
-      }
-    }
+    const remainingInterest = Math.max(0, Number(((targetQuota.interestAmount || 0) - existingInterest).toFixed(2)));
+    const remainingOnQuota = Math.max(0, Number(((targetQuota.amount || 0) - existingPaid).toFixed(2)));
 
-    setTransactions(prev =>
-      [newTx, ...prev.map(t => partialTxUpdates[t.id] || t)].sort((a, b) => (b.date || '').localeCompare(a.date || ''))
-    );
+    const interestPaid = Math.min(amt, remainingInterest);
+    const principalPaid = Math.max(0, Number((amt - interestPaid).toFixed(2)));
 
-    const nextUsed = Math.max(0, Number((workingCurrentUsed - remainingPrin).toFixed(2)));
-    const updatedQuotas: LoanQuota[] = (workingTarget.loanQuotas || []).map(q => {
+    const newTotalPaidOnQuota = Number((existingPaid + amt).toFixed(2));
+    const isFullyPaid = amt >= remainingOnQuota - 0.50 || newTotalPaidOnQuota >= targetQuota.amount - 0.50;
+
+    const excessAmount = Math.max(0, Number((amt - remainingOnQuota).toFixed(2)));
+    const currentUsed = Number(targetLoan.actualUsedAmount ?? targetLoan.creditLimit ?? 0);
+    const newLoanUsed = Math.max(0, Number((currentUsed - principalPaid).toFixed(2)));
+
+    const updatedQuotas: LoanQuota[] = targetLoan.loanQuotas.map(q => {
       if (q.id !== quotaId) return q;
       return {
         ...q,
-        isPaid: true,
-        paidDate: today,
+        paidAmount: newTotalPaidOnQuota,
+        paidInterestAmount: Number((existingInterest + interestPaid).toFixed(2)),
+        paidPrincipalAmount: Number((existingPrincipal + principalPaid).toFixed(2)),
+        isPaid: isFullyPaid,
+        paidDate: isFullyPaid ? todayIso : q.paidDate || todayIso,
         paymentTxId: txId
       };
     });
 
-    const updatedBudget: Budget = stripUndefined({
-      ...workingTarget,
-      actualUsedAmount: nextUsed,
+    const isTransfer = Boolean(sourceBudgetId && sourceBudgetId !== loanId);
+    const sourceAcc = isTransfer ? budgets.find(b => b.id === sourceBudgetId) : null;
+
+    const noteDetails = [
+      notes?.trim(),
+      `Cuota #${targetQuota.quotaNumber}`,
+      `Capital: ${principalPaid.toFixed(2)}`,
+      `Interés: ${interestPaid.toFixed(2)}`,
+      excessAmount > 0 ? `Exceso a capital: ${excessAmount.toFixed(2)}` : null
+    ]
+      .filter(Boolean)
+      .join(' • ');
+
+    const newTx: Transaction = stripUndefined({
+      id: txId,
+      userId: firebaseUser.uid,
+      title: `Cuota #${targetQuota.quotaNumber} - ${targetLoan.name || targetLoan.category}`.slice(0, 200),
+      amount: amt,
+      type: 'expense',
+      category: (targetLoan.category || targetLoan.name || 'Debt Payment').slice(0, 50),
+      date: todayIso,
+      notes: noteDetails.slice(0, 500),
+      budgetId: isTransfer && sourceBudgetId ? sourceBudgetId.slice(0, 50) : targetLoan.id.slice(0, 50),
+      ...(isTransfer ? { transferToBudgetId: targetLoan.id.slice(0, 50) } : {}),
+      isTransfer,
+      isLoanPayment: true,
+      loanPrincipalPaid: principalPaid,
+      loanInterestPaid: interestPaid,
+      paidQuotaIds: [quotaId],
+      status: 'cleared' as const
+    });
+
+    const updatedLoan: Budget = stripUndefined({
+      ...targetLoan,
+      actualUsedAmount: newLoanUsed,
       loanQuotas: updatedQuotas
     });
 
-    try {
-      await setDoc(doc(db, 'budgets', budgetId), updatedBudget);
-      setBudgets(prev => prev.map(b => (b.id === budgetId ? updatedBudget : b)));
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`);
+    const touchedBudgets: Budget[] = [updatedLoan];
+    if (isTransfer && sourceAcc) {
+      const updatedSource = { ...sourceAcc };
+      if (shouldRouteTransactionToOpeningBalance(newTx, updatedSource)) {
+        updatedSource.openingBalance = Number(((updatedSource.openingBalance || 0) + amt).toFixed(2));
+      } else {
+        updatedSource.accountBalance = Number(((updatedSource.accountBalance || 0) - amt).toFixed(2));
+      }
+      touchedBudgets.push(stripUndefined(updatedSource));
     }
+
+    try {
+      await setDoc(doc(db, 'transactions', txId), stripUndefined(newTx));
+      for (const tb of touchedBudgets) {
+        await setDoc(doc(db, 'budgets', tb.id), tb);
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `transactions/${txId}`);
+      return;
+    }
+
+    setBudgets(prev =>
+      prev.map(b => {
+        const match = touchedBudgets.find(tb => tb.id === b.id);
+        return match || b;
+      })
+    );
+    setTransactions(prev => [newTx, ...prev].sort((a, b) => (b.date || '').localeCompare(a.date || '')));
+    setPayLoanQuotaState(null);
   };
 
   const handleAddLoanQuota = async (
@@ -1602,12 +1699,25 @@ export default function App() {
   };
 
   const handleOpenRecordPayment = (b: Budget) => {
+    if (b.accountType === 'credit_card') {
+      handleOpenTransfer(undefined, b.id, undefined, `Pago ${b.name || b.category}`);
+      return;
+    }
+    if (b.accountType === 'loan') {
+      if (b.loanQuotas && b.loanQuotas.length > 0) {
+        const nextDue = b.loanQuotas.find(q => !q.isPaid) || b.loanQuotas[0];
+        setPayLoanQuotaState({ loan: b, quota: nextDue });
+        return;
+      }
+      handleOpenTransfer(undefined, b.id, undefined, `Abono Capital ${b.name || b.category}`);
+      return;
+    }
     const name = b.name || b.category;
     setDefaultTxType('expense');
-    setNewTxTitle(b.accountType === 'loan' ? 'Loan Payment' : 'Card Payment');
-    setNewTxCategory('Debt Payment');
+    setNewTxTitle(`Payment - ${name}`);
+    setNewTxCategory(b.category || 'Expense');
     setNewTxBudgetId(b.id);
-    setNewTxIsLoanPayment(true);
+    setNewTxIsLoanPayment(false);
     setNewTxDate(new Date().toISOString().split('T')[0]);
     setIsAddTxOpen(true);
   };
@@ -1651,9 +1761,19 @@ export default function App() {
     if (target.accountType === 'bank_account' || target.accountType === 'debit_account') {
       const liqSum = calculateLiquidAccountLedgerSummary(target, transactionsRef.current);
       const nextOpening = Number(((Number(target.accountBalance) || 0) - liqSum.allTimeLedgerNet).toFixed(2));
+      const nextAnchor = target.balanceAnchorDate || getTodayIsoLocal();
       try {
-        await updateDoc(doc(db, 'budgets', target.id), { openingBalance: nextOpening });
-        setBudgets(prev => prev.map(b => (b.id === target.id ? { ...b, openingBalance: nextOpening } : b)));
+        await updateDoc(doc(db, 'budgets', target.id), {
+          openingBalance: nextOpening,
+          balanceAnchorDate: nextAnchor
+        });
+        setBudgets(prev =>
+          prev.map(b =>
+            b.id === target.id
+              ? { ...b, openingBalance: nextOpening, balanceAnchorDate: nextAnchor }
+              : b
+          )
+        );
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `budgets/${target.id}`);
       }
@@ -1663,7 +1783,7 @@ export default function App() {
       const ccSum = calculateCreditCardCycleSummary(target, null, transactionsRef.current);
       const nextOpening = Math.max(
         0,
-        Number(((Number(target.actualUsedAmount) || 0) - (ccSum.allTimeCharges - ccSum.allTimePayments)).toFixed(2))
+        Number(((Number(target.actualUsedAmount) || 0) - ccSum.trackedLedgerDiff).toFixed(2))
       );
       try {
         await updateDoc(doc(db, 'budgets', target.id), { openingBalance: nextOpening });
@@ -1674,12 +1794,69 @@ export default function App() {
     }
   };
 
+  const handleSetCardTrackingStartCycle = async (budgetId: string, startCycle: string | null) => {
+    const target = budgetsRef.current.find(b => b.id === budgetId);
+    if (!target || target.accountType !== 'credit_card') return;
+
+    const cleanStart =
+      startCycle && /^\d{4}-\d{2}$/.test(startCycle.trim()) ? startCycle.trim().slice(0, 20) : undefined;
+    const tempCard = { ...target, trackingStartCycle: cleanStart };
+    const ccSum = calculateCreditCardCycleSummary(tempCard, null, transactionsRef.current);
+    const usedBal = Math.max(0, Number((Number(target.actualUsedAmount) || 0).toFixed(2)));
+    const trackedDiff = ccSum.trackedLedgerDiff;
+    const impliedOpening = Number((usedBal - trackedDiff).toFixed(2));
+    const paymentsSettlingPre = ccSum.paymentsSettlingPreStartInTrackedWindow;
+
+    let nextOpening = Number(target.openingBalance) || 0;
+    let nextUsed = usedBal;
+
+    if (cleanStart) {
+      if (usedBal > 0 && impliedOpening >= 0.01) {
+        nextOpening = impliedOpening;
+        nextUsed = usedBal;
+      } else if (paymentsSettlingPre > 0) {
+        nextOpening = paymentsSettlingPre;
+        nextUsed = Math.max(0, Number((nextOpening + trackedDiff).toFixed(2)));
+      } else {
+        nextOpening = Math.max(0, impliedOpening);
+        nextUsed = usedBal;
+      }
+    }
+
+    try {
+      await updateDoc(doc(db, 'budgets', target.id), {
+        trackingStartCycle: cleanStart ?? deleteField(),
+        openingBalance: nextOpening,
+        actualUsedAmount: nextUsed
+      });
+      setBudgets(prev =>
+        prev.map(b => {
+          if (b.id !== target.id) return b;
+          const updated: Budget = {
+            ...b,
+            openingBalance: nextOpening,
+            actualUsedAmount: nextUsed
+          };
+          if (cleanStart) {
+            updated.trackingStartCycle = cleanStart;
+          } else {
+            delete updated.trackingStartCycle;
+          }
+          return updated;
+        })
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `budgets/${target.id}`);
+    }
+  };
+
   const handleReconcileAccountRealBalance = async (
     budgetId: string,
     params: {
       newBalance?: number;
       newOpeningBalance?: number;
-      mode: 'adjust_opening_from_balance' | 'apply_opening_and_recalc_balance';
+      anchorDate?: string;
+      mode: 'adjust_opening_from_balance' | 'apply_opening_and_recalc_balance' | 'set_direct_card_numbers';
     }
   ) => {
     const target = budgetsRef.current.find(b => b.id === budgetId);
@@ -1689,6 +1866,14 @@ export default function App() {
       const liqSum = calculateLiquidAccountLedgerSummary(target, transactionsRef.current);
       let nextBal = Number(target.accountBalance) || 0;
       let nextOpening = Number(target.openingBalance) || 0;
+      const cleanParamAnchor =
+        params.anchorDate && /^\d{4}-\d{2}-\d{2}$/.test(params.anchorDate.trim().slice(0, 10))
+          ? params.anchorDate.trim().slice(0, 10)
+          : '';
+      const nextAnchor =
+        params.mode === 'adjust_opening_from_balance'
+          ? cleanParamAnchor || getTodayIsoLocal()
+          : cleanParamAnchor || target.balanceAnchorDate || getTodayIsoLocal();
 
       if (params.mode === 'adjust_opening_from_balance' && params.newBalance !== undefined && !isNaN(params.newBalance)) {
         nextBal = Number(params.newBalance.toFixed(2));
@@ -1707,11 +1892,14 @@ export default function App() {
       try {
         await updateDoc(doc(db, 'budgets', target.id), {
           accountBalance: nextBal,
-          openingBalance: nextOpening
+          openingBalance: nextOpening,
+          balanceAnchorDate: nextAnchor
         });
         setBudgets(prev =>
           prev.map(b =>
-            b.id === target.id ? { ...b, accountBalance: nextBal, openingBalance: nextOpening } : b
+            b.id === target.id
+              ? { ...b, accountBalance: nextBal, openingBalance: nextOpening, balanceAnchorDate: nextAnchor }
+              : b
           )
         );
       } catch (err) {
@@ -1721,12 +1909,30 @@ export default function App() {
     }
 
     if (target.accountType === 'credit_card') {
-      const ccSum = calculateCreditCardCycleSummary(target, null, transactionsRef.current);
-      const ledgerNetDiff = Number((ccSum.allTimeCharges - ccSum.allTimePayments).toFixed(2));
+      const nextAnchor =
+        params.anchorDate !== undefined
+          ? params.anchorDate && /^\d{4}-\d{2}-\d{2}$/.test(params.anchorDate.trim().slice(0, 10))
+            ? params.anchorDate.trim().slice(0, 10)
+            : undefined
+          : target.balanceAnchorDate;
+
+      const ccSum = calculateCreditCardCycleSummary(
+        { ...target, balanceAnchorDate: nextAnchor },
+        null,
+        transactionsRef.current
+      );
+      const ledgerNetDiff = ccSum.trackedLedgerDiff;
       let nextUsed = Number(target.actualUsedAmount) || 0;
       let nextOpening = Number(target.openingBalance) || 0;
 
-      if (params.mode === 'adjust_opening_from_balance' && params.newBalance !== undefined && !isNaN(params.newBalance)) {
+      if (params.mode === 'set_direct_card_numbers') {
+        if (params.newBalance !== undefined && !isNaN(params.newBalance)) {
+          nextUsed = Math.max(0, Number(params.newBalance.toFixed(2)));
+        }
+        if (params.newOpeningBalance !== undefined && !isNaN(params.newOpeningBalance)) {
+          nextOpening = Math.max(0, Number(params.newOpeningBalance.toFixed(2)));
+        }
+      } else if (params.mode === 'adjust_opening_from_balance' && params.newBalance !== undefined && !isNaN(params.newBalance)) {
         nextUsed = Math.max(0, Number(params.newBalance.toFixed(2)));
         nextOpening = Math.max(0, Number((nextUsed - ledgerNetDiff).toFixed(2)));
       } else if (
@@ -1743,12 +1949,20 @@ export default function App() {
       try {
         await updateDoc(doc(db, 'budgets', target.id), {
           actualUsedAmount: nextUsed,
-          openingBalance: nextOpening
+          openingBalance: nextOpening,
+          balanceAnchorDate: nextAnchor ?? deleteField()
         });
         setBudgets(prev =>
-          prev.map(b =>
-            b.id === target.id ? { ...b, actualUsedAmount: nextUsed, openingBalance: nextOpening } : b
-          )
+          prev.map(b => {
+            if (b.id !== target.id) return b;
+            const updated: Budget = { ...b, actualUsedAmount: nextUsed, openingBalance: nextOpening };
+            if (nextAnchor) {
+              updated.balanceAnchorDate = nextAnchor;
+            } else {
+              delete updated.balanceAnchorDate;
+            }
+            return updated;
+          })
         );
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `budgets/${target.id}`);
@@ -2343,6 +2557,7 @@ export default function App() {
               onToggleItemPaid={handleToggleBudgetItemPaid}
               onOpenRecordPayment={handleOpenRecordPayment}
               onOpenTransfer={handleOpenTransfer}
+              onOpenPayLoanQuota={(loan, quota) => setPayLoanQuotaState({ loan, quota })}
               onToggleLoanQuotaPaid={handleToggleLoanQuotaPaid}
               onReconcileLoanPayments={handleReconcileLoanPayments}
               onAddLoanQuota={handleAddLoanQuota}
@@ -2354,6 +2569,7 @@ export default function App() {
               onRecalculateAccountBalance={handleRecalculateAccountBalance}
               onLockOpeningBalance={handleLockOpeningBalanceFromDrift}
               onReconcileRealBalance={handleReconcileAccountRealBalance}
+              onSetCardTrackingStartCycle={handleSetCardTrackingStartCycle}
               onUpdateCardInstallments={handleUpdateCardInstallments}
             />
           )}
@@ -2425,6 +2641,7 @@ export default function App() {
             notes: (txData.notes || '').slice(0, 500),
             ...(txData.budgetId ? { budgetId: txData.budgetId.slice(0, 50) } : {}),
             ...(txData.statementCycle ? { statementCycle: txData.statementCycle.slice(0, 20) } : {}),
+            ...(txData.alreadyIncludedInAnchor ? { alreadyIncludedInAnchor: true } : {}),
             isLoanPayment: Boolean(txData.isLoanPayment),
             status: 'cleared' as const
           });
@@ -2454,6 +2671,7 @@ export default function App() {
         availableCategories={availableCategories}
         currencySymbol={currencySymbol}
         onOpenLinkTransfer={(tx) => setLinkTransferState({ primary: tx, partner: null })}
+        onDelete={handleDeleteTx}
         onSave={async (txId, updated) => {
           if (!firebaseUser || !editingTx) return;
           const isTransferTx = Boolean(
@@ -2468,7 +2686,7 @@ export default function App() {
             ...editingTx,
             ...updated,
             id: txId,
-            userId: editingTx.userId,
+            userId: editingTx.userId || firebaseUser.uid,
             title: (updated.title || editingTx.title).slice(0, 200),
             amount: updated.amount !== undefined ? Math.abs(Number(updated.amount) || 0) : editingTx.amount,
             type: isTransferTx ? 'expense' : (updated.type || editingTx.type),
@@ -2485,6 +2703,10 @@ export default function App() {
                   ? updated.statementCycle.slice(0, 20)
                   : undefined
                 : editingTx.statementCycle,
+            alreadyIncludedInAnchor:
+              updated.alreadyIncludedInAnchor !== undefined
+                ? Boolean(updated.alreadyIncludedInAnchor)
+                : editingTx.alreadyIncludedInAnchor,
             status: updated.status || editingTx.status || 'cleared'
           });
           const latestBudgets = isTransferTx
@@ -2538,6 +2760,9 @@ export default function App() {
                 : data.actualUsedAmount,
             accountBalance: data.accountBalance,
             openingBalance: data.openingBalance,
+            ...(data.accountType === 'bank_account' || data.accountType === 'debit_account'
+              ? { balanceAnchorDate: getTodayIsoLocal() }
+              : {}),
             apr: data.apr,
             overdraftPercentage: data.overdraftPercentage,
             loanTermMonths: data.loanTermMonths,
@@ -2552,6 +2777,9 @@ export default function App() {
               budgetsRef.current.reduce((m, b) => Math.max(m, typeof b.order === 'number' ? b.order : -1), -1) + 1,
             ...(data.accountType === 'credit_card'
               ? {
+                  ...(data.balanceAnchorDate && /^\d{4}-\d{2}-\d{2}$/.test(data.balanceAnchorDate.trim().slice(0, 10))
+                    ? { balanceAnchorDate: data.balanceAnchorDate.trim().slice(0, 20) }
+                    : {}),
                   ...(data.cutoffDate ? { cutoffDate: data.cutoffDate.trim().slice(0, 40) } : {}),
                   ...(data.dueDate ? { dueDate: data.dueDate.trim().slice(0, 40) } : {}),
                   ...(data.softCap && data.softCap > 0 ? { softCap: Number(data.softCap) } : {}),
@@ -2607,6 +2835,10 @@ export default function App() {
               ? {
                   accountBalance: updated.accountBalance ?? 0,
                   openingBalance: updated.openingBalance ?? 0,
+                  balanceAnchorDate:
+                    updated.balanceAnchorDate && /^\d{4}-\d{2}-\d{2}$/.test(updated.balanceAnchorDate.trim().slice(0, 10))
+                      ? updated.balanceAnchorDate.trim().slice(0, 10)
+                      : editingBudget.balanceAnchorDate || getTodayIsoLocal(),
                   ...(nextAccountType === 'bank_account' && updated.apr !== undefined ? { apr: updated.apr } : {})
                 }
               : {}),
@@ -2617,8 +2849,14 @@ export default function App() {
                   overdraftPercentage: updated.overdraftPercentage ?? 0,
                   actualUsedAmount: updated.actualUsedAmount ?? editingBudget.actualUsedAmount ?? 0,
                   ...(updated.openingBalance !== undefined ? { openingBalance: updated.openingBalance } : {}),
+                  ...(updated.balanceAnchorDate && /^\d{4}-\d{2}-\d{2}$/.test(updated.balanceAnchorDate.trim().slice(0, 10))
+                    ? { balanceAnchorDate: updated.balanceAnchorDate.trim().slice(0, 20) }
+                    : {}),
                   ...(updated.cutoffDate ? { cutoffDate: updated.cutoffDate.trim().slice(0, 40) } : {}),
                   ...(updated.dueDate ? { dueDate: updated.dueDate.trim().slice(0, 40) } : {}),
+                  ...(updated.trackingStartCycle && /^\d{4}-\d{2}$/.test(updated.trackingStartCycle.trim())
+                    ? { trackingStartCycle: updated.trackingStartCycle.trim().slice(0, 20) }
+                    : {}),
                   ...(updated.softCap !== undefined && updated.softCap > 0 ? { softCap: Number(updated.softCap) } : {}),
                   ...(updated.softCapUsd !== undefined && updated.softCapUsd > 0 ? { softCapUsd: Number(updated.softCapUsd) } : {}),
                   ...(updated.installments !== undefined
@@ -2656,11 +2894,30 @@ export default function App() {
 
       <TransferModal
         isOpen={isTransferOpen}
-        onClose={() => setIsTransferOpen(false)}
+        onClose={() => {
+          setIsTransferOpen(false);
+          setTransferInitialFromId(undefined);
+          setTransferInitialToId(undefined);
+          setTransferInitialAmount(undefined);
+          setTransferInitialTitle(undefined);
+        }}
         budgets={budgets}
         currencySymbol={currencySymbol}
         initialFromId={transferInitialFromId}
+        initialToId={transferInitialToId}
+        initialAmount={transferInitialAmount}
+        initialTitle={transferInitialTitle}
         onSave={handleCreateTransfer}
+      />
+
+      <PayLoanQuotaModal
+        isOpen={Boolean(payLoanQuotaState)}
+        onClose={() => setPayLoanQuotaState(null)}
+        loan={payLoanQuotaState?.loan || null}
+        quota={payLoanQuotaState?.quota || null}
+        budgets={budgets}
+        currencySymbol={currencySymbol}
+        onConfirmPay={handlePayLoanQuota}
       />
 
       <LinkTransferModal

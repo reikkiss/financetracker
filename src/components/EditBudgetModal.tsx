@@ -12,9 +12,11 @@ import {
   parseDayOfMonth,
   getActiveCreditCardCycleKey,
   getCreditCardCycleForMonth,
+  getRecentCreditCardCycles,
   formatShortIsoDate,
   calculateLiquidAccountLedgerSummary,
-  calculateCreditCardCycleSummary
+  calculateCreditCardCycleSummary,
+  getTodayIsoLocal
 } from '../utils/financeMath';
 
 interface EditBudgetModalProps {
@@ -45,11 +47,13 @@ export default function EditBudgetModal({
   const [creditLimit, setCreditLimit] = useState('');
   const [accountBalance, setAccountBalance] = useState('');
   const [openingBalance, setOpeningBalance] = useState('');
+  const [balanceAnchorDate, setBalanceAnchorDate] = useState('');
   const [creditUsedBalance, setCreditUsedBalance] = useState('');
   const [apr, setApr] = useState('');
   const [overdraftPercentage, setOverdraftPercentage] = useState('');
   const [cutoffDate, setCutoffDate] = useState('');
   const [dueDate, setDueDate] = useState('');
+  const [trackingStartCycle, setTrackingStartCycle] = useState('');
   const [softCap, setSoftCap] = useState('');
   const [softCapUsd, setSoftCapUsd] = useState('');
   const [installments, setInstallments] = useState<CardInstallment[]>([]);
@@ -99,20 +103,23 @@ export default function EditBudgetModal({
             ? Number(budget.openingBalance)
             : Number((currentLiquidBal - liqSum.allTimeLedgerNet).toFixed(2));
         setOpeningBalance(String(resolvedOpening));
+        setBalanceAnchorDate(budget.balanceAnchorDate || getTodayIsoLocal());
         setCreditUsedBalance('');
       } else if (budget.accountType === 'credit_card') {
-        const ccSum = calculateCreditCardCycleSummary(budget, null, transactions);
         const currentUsed = Number(budget.actualUsedAmount) || 0;
-        const ledgerDiff = Number((ccSum.allTimeCharges - ccSum.allTimePayments).toFixed(2));
         const resolvedOpening =
-          budget.openingBalance !== undefined && Number(budget.openingBalance) > 0
-            ? Number(budget.openingBalance)
-            : Math.max(0, Number((currentUsed - ledgerDiff).toFixed(2)));
+          budget.openingBalance !== undefined && budget.openingBalance !== null
+            ? Math.max(0, Number(budget.openingBalance))
+            : 0;
         setOpeningBalance(String(resolvedOpening));
+        setBalanceAnchorDate(budget.balanceAnchorDate || '');
         setCreditUsedBalance(String(currentUsed));
+        setTrackingStartCycle(budget.trackingStartCycle || '');
       } else {
         setOpeningBalance('');
+        setBalanceAnchorDate('');
         setCreditUsedBalance('');
+        setTrackingStartCycle('');
       }
       setApr(budget.apr !== undefined ? String(budget.apr) : '');
       setOverdraftPercentage(budget.overdraftPercentage !== undefined ? String(budget.overdraftPercentage) : '');
@@ -281,6 +288,11 @@ export default function EditBudgetModal({
         creditLimit: computedCreditLimit,
         accountBalance: computedAccountBalance,
         openingBalance: computedOpeningBalance,
+        balanceAnchorDate:
+          (accountType === 'bank_account' || accountType === 'debit_account' || accountType === 'credit_card') &&
+          /^\d{4}-\d{2}-\d{2}$/.test(balanceAnchorDate.trim())
+            ? balanceAnchorDate.trim()
+            : undefined,
         apr: computedApr,
         overdraftPercentage: computedOverdraft,
         actualUsedAmount: nextActualUsedAmount,
@@ -306,6 +318,10 @@ export default function EditBudgetModal({
                 const day = parseDayOfMonth(dueDate);
                 return day ? String(day) : dueDate.trim() || undefined;
               })()
+            : undefined,
+        trackingStartCycle:
+          accountType === 'credit_card' && /^\d{4}-\d{2}$/.test(trackingStartCycle.trim())
+            ? trackingStartCycle.trim()
             : undefined,
         softCap:
           accountType === 'credit_card' && parseFloat(softCap) > 0
@@ -474,55 +490,128 @@ export default function EditBudgetModal({
                     </div>
                   </div>
                   {(() => {
-                    const ccSum = calculateCreditCardCycleSummary(budget, null, transactions);
-                    const netLedgerDebt = Number((ccSum.allTimeCharges - ccSum.allTimePayments).toFixed(2));
+                    const cleanAnchor = /^\d{4}-\d{2}-\d{2}$/.test(balanceAnchorDate.trim())
+                      ? balanceAnchorDate.trim()
+                      : undefined;
+                    const effectiveCardForPreview = {
+                      ...budget,
+                      cutoffDate: cutoffDate || budget.cutoffDate,
+                      trackingStartCycle: trackingStartCycle || undefined,
+                      balanceAnchorDate: cleanAnchor
+                    };
+                    const ccSum = calculateCreditCardCycleSummary(effectiveCardForPreview, null, transactions);
+                    const netLedgerDebt = ccSum.trackedLedgerDiff;
+                    const cDayModal = parseDayOfMonth(cutoffDate) || parseDayOfMonth(budget.cutoffDate) || 15;
+                    const dDayModal = parseDayOfMonth(dueDate) || parseDayOfMonth(budget.dueDate);
+                    const startCycleOptions = getRecentCreditCardCycles(
+                      cDayModal,
+                      dDayModal,
+                      getActiveCreditCardCycleKey(cDayModal),
+                      8,
+                      1
+                    );
+                    const calcExpectedUsed = Math.max(
+                      0,
+                      Number(((parseFloat(openingBalance) || 0) + netLedgerDebt).toFixed(2))
+                    );
+                    const curTypedUsed = Math.max(0, Number((parseFloat(creditUsedBalance) || 0).toFixed(2)));
                     return (
-                      <div className="bg-white dark:bg-[#1C1C1E] border border-black/[0.06] dark:border-white/10 rounded-xl p-2.5 space-y-2">
-                        <div className="grid grid-cols-2 gap-2.5">
+                      <div className="bg-white dark:bg-[#1C1C1E] border border-black/[0.06] dark:border-white/10 rounded-xl p-2.5 space-y-2.5">
+                        <div>
+                          <label className="text-[10px] text-[#86868B] block mb-1">
+                            1er Ciclo Completo (si meses anteriores tienen cargos faltantes)
+                          </label>
+                          <select
+                            value={trackingStartCycle}
+                            onChange={e => setTrackingStartCycle(e.target.value)}
+                            className="w-full bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-amber-500 cursor-pointer"
+                          >
+                            <option value="">Todos los ciclos desde el inicio</option>
+                            {startCycleOptions.map(c => (
+                              <option key={c.cycleKey} value={c.cycleKey}>
+                                Desde {c.label} ({c.periodLabel})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                           <div>
                             <label className="text-[10px] text-[#86868B] block mb-1">
-                              Balance Inicial Previo ({currencySymbol})
+                              Balance Inicial No Pagado de Ciclos Anteriores ({currencySymbol}, opc.)
                             </label>
                             <input
                               type="number"
                               step="0.01"
                               min="0"
                               value={openingBalance}
-                              onChange={e => {
-                                const val = e.target.value;
-                                setOpeningBalance(val);
-                                const parsed = parseFloat(val);
-                                if (!isNaN(parsed)) {
-                                  setCreditUsedBalance(String(Math.max(0, Number((parsed + netLedgerDebt).toFixed(2)))));
-                                }
-                              }}
+                              onChange={e => setOpeningBalance(e.target.value)}
                               className="w-full bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-amber-500"
                             />
                           </div>
                           <div>
-                            <label className="text-[10px] text-[#86868B] block mb-1">
-                              Balance Total Usado Actual ({currencySymbol})
-                            </label>
+                            <div className="flex items-center justify-between gap-1 mb-1">
+                              <label className="text-[10px] text-[#86868B]">
+                                Fecha de este balance (opc.)
+                              </label>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setBalanceAnchorDate(getTodayIsoLocal())}
+                                  className="text-[10px] font-semibold text-[#0071E3] hover:underline"
+                                >
+                                  Hoy
+                                </button>
+                                {balanceAnchorDate && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setBalanceAnchorDate('')}
+                                    className="text-[10px] font-semibold text-[#86868B] hover:text-[#FF3B30]"
+                                  >
+                                    Quitar
+                                  </button>
+                                )}
+                              </div>
+                            </div>
                             <input
-                              type="number"
-                              step="0.01"
-                              min="0"
-                              value={creditUsedBalance}
-                              onChange={e => {
-                                const val = e.target.value;
-                                setCreditUsedBalance(val);
-                                const parsed = parseFloat(val);
-                                if (!isNaN(parsed)) {
-                                  setOpeningBalance(String(Math.max(0, Number((parsed - netLedgerDebt).toFixed(2)))));
-                                }
-                              }}
+                              type="date"
+                              value={balanceAnchorDate}
+                              onChange={e => setBalanceAnchorDate(e.target.value)}
                               className="w-full bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-amber-500"
                             />
                           </div>
                         </div>
-                        <p className="text-[10px] text-[#86868B] tabular-nums">
-                          Inicial ({currencySymbol}{(parseFloat(openingBalance) || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}) + Cargos/Pagos Ledger ({currencySymbol}{netLedgerDebt.toLocaleString('en-US', { minimumFractionDigits: 2 })}) = {currencySymbol}{Math.max(0, (parseFloat(openingBalance) || 0) + netLedgerDebt).toLocaleString('en-US', { minimumFractionDigits: 2 })}
-                        </p>
+
+                        <div>
+                          <label className="text-[10px] text-[#86868B] block mb-1">
+                            Balance Usado en la Fecha / Actual ({currencySymbol})
+                          </label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            value={creditUsedBalance}
+                            onChange={e => setCreditUsedBalance(e.target.value)}
+                            className="w-full bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-amber-500"
+                          />
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-[#86868B] tabular-nums">
+                          <span>
+                            {cleanAnchor
+                              ? `Movimientos anteriores al ${cleanAnchor} no inflan ni alteran estos montos.`
+                              : 'Estos valores se guardan directo sin sumar ni restar transacciones previas.'}
+                          </span>
+                          {Math.abs(calcExpectedUsed - curTypedUsed) > 0.01 && (
+                            <button
+                              type="button"
+                              onClick={() => setCreditUsedBalance(String(calcExpectedUsed))}
+                              className="text-[#0071E3] font-semibold hover:underline shrink-0"
+                            >
+                              Calcular Usado post-fecha ({currencySymbol}{calcExpectedUsed.toLocaleString('en-US', { minimumFractionDigits: 2 })})
+                            </button>
+                          )}
+                        </div>
                       </div>
                     );
                   })()}
@@ -1002,6 +1091,22 @@ export default function EditBudgetModal({
                 <p className="text-[10px] text-[#86868B] bg-white/80 dark:bg-[#1C1C1E]/80 border border-black/[0.05] dark:border-white/10 rounded-xl px-2.5 py-1.5 tabular-nums">
                   Opening ({currencySymbol}{(parseFloat(openingBalance) || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}) + All-Time Ledger ({ledgerNet >= 0 ? '+' : '-'}{currencySymbol}{Math.abs(ledgerNet).toLocaleString('en-US', { minimumFractionDigits: 2 })}) = <strong className="text-[#1D1D1F] dark:text-white">{currencySymbol}{((parseFloat(openingBalance) || 0) + ledgerNet).toLocaleString('en-US', { minimumFractionDigits: 2 })}</strong>
                 </p>
+                <div className="bg-white/80 dark:bg-[#1C1C1E]/80 border border-black/[0.05] dark:border-white/10 rounded-xl px-2.5 py-2 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-[11px] font-medium text-[#1D1D1F] dark:text-white">
+                      Saldo real fijado al día (Fecha ancla)
+                    </label>
+                    <input
+                      type="date"
+                      value={balanceAnchorDate}
+                      onChange={e => setBalanceAnchorDate(e.target.value)}
+                      className="bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/10 rounded-lg px-2 py-1 text-[11px] text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-[#0071E3]"
+                    />
+                  </div>
+                  <p className="text-[10px] text-[#6E6E73] dark:text-zinc-400 leading-snug">
+                    Cualquier movimiento anterior a esta fecha ajustará el Opening Balance automáticamente sin inflar el balance actual.
+                  </p>
+                </div>
                 <div className={`grid grid-cols-1 ${accountType === 'bank_account' ? 'sm:grid-cols-2' : ''} gap-2.5`}>
                   <div>
                     <label className="text-[11px] text-[#86868B] block mb-1">Monthly Spend Limit ({currencySymbol}, opt.)</label>

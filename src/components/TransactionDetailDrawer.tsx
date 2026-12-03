@@ -44,6 +44,12 @@ export default function TransactionDetailDrawer({
   onMarkCleared,
   onLinkTransfer
 }: TransactionDetailDrawerProps) {
+  const [isConfirmingDelete, setIsConfirmingDelete] = React.useState(false);
+
+  React.useEffect(() => {
+    setIsConfirmingDelete(false);
+  }, [tx?.id]);
+
   if (!tx) return null;
 
   const linkedBudget = budgets.find(b => b.id === tx.budgetId);
@@ -278,17 +284,35 @@ export default function TransactionDetailDrawer({
               {tx.isTransfer ? 'Re-link Transfer' : 'Link Transfer'}
             </button>
           )}
-          <button
-            onClick={() => {
-              if (window.confirm(`Delete transaction "${tx.title}"?`)) {
-                onDelete(tx.id);
-                onClose();
-              }
-            }}
-            className="px-4 py-2.5 rounded-full text-xs font-semibold bg-[#FF3B30]/12 text-[#D70015] dark:text-rose-300 hover:bg-[#FF3B30]/20 border border-[#FF3B30]/25 transition active:scale-[0.98]"
-          >
-            Delete
-          </button>
+          {isConfirmingDelete ? (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  onDelete(tx.id);
+                  onClose();
+                }}
+                className="px-4 py-2.5 rounded-full text-xs font-semibold bg-[#FF3B30] text-white hover:bg-rose-600 transition active:scale-[0.98] cursor-pointer"
+              >
+                Confirm Delete
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsConfirmingDelete(false)}
+                className="px-3 py-2.5 rounded-full text-xs font-semibold bg-[#F2F2F7] dark:bg-white/10 text-[#86868B] hover:text-[#1D1D1F] dark:hover:text-white transition cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setIsConfirmingDelete(true)}
+              className="px-4 py-2.5 rounded-full text-xs font-semibold bg-[#FF3B30]/12 text-[#D70015] dark:text-rose-300 hover:bg-[#FF3B30]/20 border border-[#FF3B30]/25 transition active:scale-[0.98] cursor-pointer"
+            >
+              Delete
+            </button>
+          )}
         </div>
       </div>
     </div>

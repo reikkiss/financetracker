@@ -84,6 +84,7 @@ export default function TransactionsPage({
   const [filterStatus, setFilterStatus] = useState<string>(() => localStorage.getItem('saved_tx_filter_status') || 'All');
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [selectedIdsForLink, setSelectedIdsForLink] = useState<string[]>([]);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   useEffect(() => {
     if (selectedMonth && selectedMonth !== filterMonth) {
@@ -738,14 +739,38 @@ export default function TransactionsPage({
                         >
                           <Pencil className="w-3.5 h-3.5" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteTx(t.id)}
-                          className="text-[#6B7280] dark:text-[#8C8E96] hover:text-rose-500 p-1.5 rounded-full hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition cursor-pointer"
-                          title="Delete transaction"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {confirmDeleteId === t.id ? (
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmDeleteId(null);
+                                onDeleteTx(t.id);
+                              }}
+                              className="text-[10px] bg-[#FF3B30] hover:bg-rose-600 text-white px-2 py-1 rounded-full font-semibold transition cursor-pointer"
+                              title="Confirm Delete"
+                            >
+                              Delete
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="text-[10px] bg-[#F2F2F7] dark:bg-white/10 text-[#86868B] hover:text-[#1D1D1F] dark:hover:text-white px-1.5 py-1 rounded-full font-semibold transition cursor-pointer"
+                              title="Cancel"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(t.id)}
+                            className="text-[#6B7280] dark:text-[#8C8E96] hover:text-rose-500 p-1.5 rounded-full hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition cursor-pointer"
+                            title="Delete transaction"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>

@@ -8,6 +8,9 @@ interface TransferModalProps {
   budgets: Budget[];
   currencySymbol: string;
   initialFromId?: string;
+  initialToId?: string;
+  initialAmount?: number;
+  initialTitle?: string;
   onSave: (data: {
     fromBudgetId: string;
     toBudgetId: string;
@@ -15,6 +18,7 @@ interface TransferModalProps {
     date: string;
     title?: string;
     notes?: string;
+    alreadyIncludedInAnchor?: boolean;
   }) => Promise<void>;
 }
 
@@ -32,6 +36,9 @@ export default function TransferModal({
   budgets,
   currencySymbol,
   initialFromId,
+  initialToId,
+  initialAmount,
+  initialTitle,
   onSave
 }: TransferModalProps) {
   const [fromId, setFromId] = useState(budgets[0]?.id || '');
@@ -40,24 +47,41 @@ export default function TransferModal({
   const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
   const [title, setTitle] = useState('');
   const [notes, setNotes] = useState('');
+  const [alreadyIncludedInAnchor, setAlreadyIncludedInAnchor] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
     if (isOpen && budgets.length > 0) {
-      const defaultFrom =
-        initialFromId ||
-        budgets.find(b => b.accountType === 'bank_account' || b.accountType === 'debit_account')?.id ||
-        budgets[0]?.id ||
-        '';
-      const defaultTo = budgets.find(b => b.id !== defaultFrom)?.id || '';
+      let defaultTo = initialToId || '';
+      let defaultFrom = initialFromId || '';
+
+      if (initialToId) {
+        if (!defaultFrom || defaultFrom === initialToId) {
+          defaultFrom =
+            budgets.find(b => (b.accountType === 'bank_account' || b.accountType === 'debit_account') && b.id !== initialToId)?.id ||
+            budgets.find(b => b.id !== initialToId)?.id ||
+            '';
+        }
+      } else {
+        if (!defaultFrom) {
+          defaultFrom =
+            budgets.find(b => b.accountType === 'bank_account' || b.accountType === 'debit_account')?.id ||
+            budgets[0]?.id ||
+            '';
+        }
+        defaultTo = budgets.find(b => b.id !== defaultFrom)?.id || '';
+      }
+
       setFromId(defaultFrom);
       setToId(defaultTo);
-      setAmount('');
+      setAmount(initialAmount ? String(initialAmount) : '');
       setDate(new Date().toISOString().split('T')[0]);
-      setTitle('');
+      const destinationAcc = budgets.find(b => b.id === defaultTo);
+      setTitle(initialTitle || (destinationAcc ? `Pago ${destinationAcc.name || destinationAcc.category}` : ''));
       setNotes('');
+      setAlreadyIncludedInAnchor(false);
     }
-  }, [isOpen, initialFromId, budgets]);
+  }, [isOpen, initialFromId, initialToId, initialAmount, initialTitle, budgets]);
 
   if (!isOpen) return null;
 
@@ -74,7 +98,8 @@ export default function TransferModal({
         amount: parsedAmount,
         date: date || new Date().toISOString().split('T')[0],
         title: title.trim() || undefined,
-        notes: notes.trim() || undefined
+        notes: notes.trim() || undefined,
+        alreadyIncludedInAnchor: alreadyIncludedInAnchor || undefined
       });
       onClose();
     } catch (err) {
@@ -202,6 +227,46 @@ export default function TransferModal({
               className="w-full bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/10 rounded-xl px-3 py-2 text-xs text-[#1D1D1F] dark:text-white focus:outline-none focus:border-[#0071E3]"
             />
           </div>
+
+          {(() => {
+            const cleanTxDate = (date || '').slice(0, 10);
+            const anchoredAccs = [fromAcc, toAcc].filter(
+              (acc): acc is Budget =>
+                Boolean(
+                  acc &&
+                    (acc.accountType === 'bank_account' ||
+                      acc.accountType === 'debit_account' ||
+                      acc.accountType === 'credit_card') &&
+                    acc.balanceAnchorDate &&
+                    /^\d{4}-\d{2}-\d{2}$/.test(acc.balanceAnchorDate)
+                )
+            );
+            if (anchoredAccs.length === 0 || !cleanTxDate) return null;
+            const beforeAnchorAccs = anchoredAccs.filter(acc => cleanTxDate < (acc.balanceAnchorDate || ''));
+            const sameDayAnchorAccs = anchoredAccs.filter(acc => cleanTxDate === (acc.balanceAnchorDate || ''));
+            return (
+              <>
+                {beforeAnchorAccs.length > 0 && (
+                  <div className="bg-[#0071E3]/10 border border-[#0071E3]/25 rounded-xl px-3 py-2 text-[11px] text-[#0071E3] dark:text-blue-300 leading-snug">
+                    Fecha anterior al balance fijado ({beforeAnchorAccs.map(a => `${a.name || a.category}: ${a.balanceAnchorDate}`).join(', ')}). No inflará el saldo o deuda fijada.
+                  </div>
+                )}
+                {sameDayAnchorAccs.length > 0 && (
+                  <label className="flex items-start gap-2 bg-[#F5F5F7] dark:bg-[#2C2C2E]/60 border border-black/[0.06] dark:border-white/10 rounded-xl px-3 py-2 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={alreadyIncludedInAnchor}
+                      onChange={e => setAlreadyIncludedInAnchor(e.target.checked)}
+                      className="accent-[#0071E3] w-3.5 h-3.5 mt-0.5 shrink-0"
+                    />
+                    <span className="text-[11px] text-[#1D1D1F] dark:text-zinc-200 leading-snug">
+                      Ya incluido en el balance real fijado el <strong>{sameDayAnchorAccs[0].balanceAnchorDate}</strong> (no alterar saldo/deuda actual).
+                    </span>
+                  </label>
+                )}
+              </>
+            );
+          })()}
 
           {fromAcc && toAcc && amt > 0 && (
             <div className="bg-[#0071E3]/10 border border-[#0071E3]/25 rounded-2xl p-3 text-[11px] space-y-1 text-[#0071E3] dark:text-blue-200 tabular-nums">

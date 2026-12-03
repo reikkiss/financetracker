@@ -41,6 +41,8 @@ import {
   getRecentCreditCardCycles,
   shiftMonthKey,
   formatShortIsoDate,
+  formatMonthKeyLabel,
+  getTodayIsoLocal,
   evaluateCreditCardSoftCap,
   getCreditCardGoldenRuleStatus,
   calculateCardInstallmentsSummary,
@@ -72,6 +74,7 @@ export interface Budget {
   actualUsedAmount?: number;
   accountBalance?: number;
   openingBalance?: number;
+  balanceAnchorDate?: string;
   extraExpenses?: number;
   items?: BudgetItem[];
   loanTermMonths?: number;
@@ -82,6 +85,7 @@ export interface Budget {
   loanQuotas?: LoanQuota[];
   cutoffDate?: string;
   dueDate?: string;
+  trackingStartCycle?: string;
   softCap?: number;
   softCapUsd?: number;
   installments?: CardInstallment[];
@@ -100,6 +104,7 @@ interface BudgetsPageProps {
   onToggleItemPaid: (budgetId: string, itemId: string) => void;
   onOpenRecordPayment?: (budget: Budget) => void;
   onOpenTransfer?: (fromBudget?: Budget) => void;
+  onOpenPayLoanQuota?: (loan: Budget, quota: LoanQuota) => void;
   onToggleLoanQuotaPaid?: (budgetId: string, quotaId: string) => void;
   onReconcileLoanPayments?: (budgetId: string) => Promise<void>;
   onAddLoanQuota?: (
@@ -118,9 +123,11 @@ interface BudgetsPageProps {
     params: {
       newBalance?: number;
       newOpeningBalance?: number;
-      mode: 'adjust_opening_from_balance' | 'apply_opening_and_recalc_balance';
+      anchorDate?: string;
+      mode: 'adjust_opening_from_balance' | 'apply_opening_and_recalc_balance' | 'set_direct_card_numbers';
     }
   ) => Promise<void>;
+  onSetCardTrackingStartCycle?: (budgetId: string, startCycle: string | null) => Promise<void>;
   onUpdateCardInstallments?: (budgetId: string, installments: CardInstallment[]) => Promise<void>;
 }
 
@@ -136,6 +143,7 @@ export default function BudgetsPage({
   onToggleItemPaid,
   onOpenRecordPayment,
   onOpenTransfer,
+  onOpenPayLoanQuota,
   onToggleLoanQuotaPaid,
   onReconcileLoanPayments,
   onAddLoanQuota,
@@ -147,6 +155,7 @@ export default function BudgetsPage({
   onRecalculateAccountBalance,
   onLockOpeningBalance,
   onReconcileRealBalance,
+  onSetCardTrackingStartCycle,
   onUpdateCardInstallments
 }: BudgetsPageProps) {
   const [expandedLoans, setExpandedLoans] = useState<Record<string, boolean>>({});
@@ -156,7 +165,8 @@ export default function BudgetsPage({
   const [recalculatingId, setRecalculatingId] = useState<string | null>(null);
   const [adjustingBudgetId, setAdjustingBudgetId] = useState<string | null>(null);
   const [adjustBalInput, setAdjustBalInput] = useState('');
-  const [adjustMode, setAdjustMode] = useState<'real_balance' | 'opening_balance'>('real_balance');
+  const [adjustOpeningInput, setAdjustOpeningInput] = useState('');
+  const [adjustAnchorDateInput, setAdjustAnchorDateInput] = useState(() => getTodayIsoLocal());
   const [cardCycleOverrides, setCardCycleOverrides] = useState<Record<string, string>>({});
   const [isReorganizeMode, setIsReorganizeMode] = useState(false);
   const [draggedBudgetId, setDraggedBudgetId] = useState<string | null>(null);
@@ -660,15 +670,23 @@ export default function BudgetsPage({
             const priorCreditCarryover = ccSummary?.priorCreditCarryover ?? 0;
             const paymentsMadeInWindowTotal = ccSummary?.paymentsMadeInWindowTotal ?? 0;
             const cycleChargesTotal = ccSummary?.cycleChargesTotal ?? 0;
+            const cycleCreditsTotal = ccSummary?.cycleCreditsTotal ?? 0;
             const cyclePendingChargesTotal = ccSummary?.cyclePendingChargesTotal ?? 0;
+            const cardCreditsInCycle = ccSummary?.cardCreditsInCycle ?? [];
             const cyclePaymentsTotal = ccSummary?.cyclePaymentsTotal ?? 0;
             const postCutoffPaymentsTotal = ccSummary?.postCutoffPaymentsTotal ?? 0;
             const statementBalanceAtCutoff = ccSummary?.statementBalanceAtCutoff ?? 0;
             const remainingStatementDue = ccSummary?.remainingStatementDue ?? 0;
             const cycleNetRemaining = cycleInfo ? remainingStatementDue : 0;
 
-            const cycleAllTxsMap = new Map<string, { tx: any; role: 'charge' | 'window_payment' | 'cycle_settlement' }>();
+            const cycleAllTxsMap = new Map<
+              string,
+              { tx: any; role: 'charge' | 'cycle_credit' | 'window_payment' | 'cycle_settlement' }
+            >();
             cardChargesInCycle.forEach((tx: any) => cycleAllTxsMap.set(`${tx.id}_charge`, { tx, role: 'charge' }));
+            cardCreditsInCycle.forEach((tx: any) =>
+              cycleAllTxsMap.set(`${tx.id}_credit`, { tx, role: 'cycle_credit' })
+            );
             cardPaymentsMadeInWindow.forEach((tx: any) =>
               cycleAllTxsMap.set(`${tx.id}_winpay`, { tx, role: 'window_payment' })
             );
@@ -688,6 +706,12 @@ export default function BudgetsPage({
             const cardUntrackedPriorDebt = ccSummary?.untrackedPriorDebt ?? 0;
             const cardUnregisteredShortfall = ccSummary?.unregisteredFirstCycleShortfall ?? 0;
             const cardUnregisteredCycleKey = ccSummary?.unregisteredFirstCycleKey ?? null;
+            const cardTrackingStartCycle = ccSummary?.trackingStartCycle ?? null;
+            const isPreTrackingCycle = Boolean(ccSummary?.isPreTrackingCycle);
+            const isPreAnchorCycle = Boolean(ccSummary?.isPreAnchorCycle);
+            const preAnchorExcludedCountInCycle = ccSummary?.preAnchorExcludedCountInCycle ?? 0;
+            const isHistoricalCardCycle = isPreTrackingCycle || isPreAnchorCycle;
+            const cardSuggestedStartCycle = ccSummary?.suggestedTrackingStartCycle ?? null;
             const hasCardLedgerDrift = isCreditCard && Boolean(ccSummary?.hasLedgerDrift);
 
             // Loan calculations & Quotas
@@ -1016,8 +1040,8 @@ export default function BudgetsPage({
                                   setAdjustingBudgetId(null);
                                 } else {
                                   setAdjustingBudgetId(b.id);
-                                  setAdjustMode('real_balance');
                                   setAdjustBalInput(String(currentCashBalance));
+                                  setAdjustAnchorDateInput(b.balanceAnchorDate || getTodayIsoLocal());
                                 }
                               }}
                               className="px-2 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/10 hover:opacity-80 text-[#1D1D1F] dark:text-white font-semibold transition cursor-pointer"
@@ -1027,6 +1051,13 @@ export default function BudgetsPage({
                           )}
                         </div>
                       </div>
+                      {b.balanceAnchorDate && (
+                        <div className="text-[10px] text-[#248A3D] dark:text-[#34C759] flex items-center justify-between gap-2">
+                          <span>
+                            Saldo fijado al <strong>{b.balanceAnchorDate}</strong> · movimientos previos ajustan Opening sin inflar este saldo.
+                          </span>
+                        </div>
+                      )}
                       {adjustingBudgetId === b.id && onReconcileRealBalance && (() => {
                         const typedNum = parseFloat(adjustBalInput);
                         const validTyped = !isNaN(typedNum);
@@ -1040,7 +1071,14 @@ export default function BudgetsPage({
                                 value={adjustBalInput}
                                 onChange={e => setAdjustBalInput(e.target.value)}
                                 placeholder={`Real balance (${currencySymbol})`}
-                                className="flex-1 min-w-[120px] bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-lg px-2 py-1 text-[11px] text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-[#0071E3]"
+                                className="flex-1 min-w-[110px] bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-lg px-2 py-1 text-[11px] text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-[#0071E3]"
+                              />
+                              <input
+                                type="date"
+                                value={adjustAnchorDateInput}
+                                onChange={e => setAdjustAnchorDateInput(e.target.value)}
+                                title="Fecha a la que corresponde este saldo real"
+                                className="bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-lg px-2 py-1 text-[11px] text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-[#0071E3]"
                               />
                               <button
                                 type="button"
@@ -1051,6 +1089,7 @@ export default function BudgetsPage({
                                   try {
                                     await onReconcileRealBalance(b.id, {
                                       newBalance: typedNum,
+                                      anchorDate: adjustAnchorDateInput || getTodayIsoLocal(),
                                       mode: 'adjust_opening_from_balance'
                                     });
                                     setAdjustingBudgetId(null);
@@ -1060,11 +1099,11 @@ export default function BudgetsPage({
                                 }}
                                 className="px-2.5 py-1 rounded-full bg-[#0E0E11] dark:bg-[#B9CEE8] text-white dark:text-[#0E0E11] font-semibold text-[10px] disabled:opacity-40 cursor-pointer"
                               >
-                                Save Real Bal &amp; Update Opening
+                                Save Real Bal &amp; Lock Date
                               </button>
                             </div>
                             <span className="text-[10px] text-[#6E6E73] dark:text-zinc-400 block">
-                              Enter your real bank available balance (e.g. Popular {currencySymbol}11,494.56 if RD$600 flotante is pending in ledger, or {currencySymbol}12,094.56 if not). New Opening = {currencySymbol}{nextOpenPreview.toLocaleString('en-US', { minimumFractionDigits: 2 })}.
+                              New Opening = {currencySymbol}{nextOpenPreview.toLocaleString('en-US', { minimumFractionDigits: 2 })}. Transacciones con fecha anterior a {adjustAnchorDateInput || getTodayIsoLocal()} ajustarán el Opening automáticamente sin modificar tus {currencySymbol}{validTyped ? typedNum.toLocaleString('en-US', { minimumFractionDigits: 2 }) : currentCashBalance.toLocaleString('en-US', { minimumFractionDigits: 2 })}.
                             </span>
                           </div>
                         );
@@ -1330,6 +1369,57 @@ export default function BudgetsPage({
                             </button>
                           )}
                         </div>
+
+                        {onSetCardTrackingStartCycle && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-black/[0.05] dark:border-white/10 text-[10px] tabular-nums">
+                            <span className="text-[#6E6E73] dark:text-zinc-400">
+                              1er ciclo con historial completo:
+                            </span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {!cardTrackingStartCycle && (cardSuggestedStartCycle || (cutoffDay && cycleInfo.cycleKey < getActiveCreditCardCycleKey(cutoffDay))) && (
+                                <button
+                                  type="button"
+                                  disabled={recalculatingId === b.id}
+                                  onClick={async () => {
+                                    const targetStart =
+                                      cardSuggestedStartCycle ||
+                                      shiftMonthKey(cutoffDay ? getActiveCreditCardCycleKey(cutoffDay) : cycleInfo.cycleKey, -1);
+                                    setRecalculatingId(b.id);
+                                    try {
+                                      await onSetCardTrackingStartCycle(b.id, targetStart);
+                                    } finally {
+                                      setRecalculatingId(null);
+                                    }
+                                  }}
+                                  className="px-2 py-0.5 rounded-full bg-[#B9CEE8]/25 hover:bg-[#B9CEE8]/40 text-[#0E0E11] dark:text-[#B9CEE8] font-semibold transition cursor-pointer"
+                                >
+                                  Marcar {formatMonthKeyLabel(cardSuggestedStartCycle || shiftMonthKey(cutoffDay ? getActiveCreditCardCycleKey(cutoffDay) : cycleInfo.cycleKey, -1))} completo
+                                </button>
+                              )}
+                              <select
+                                value={cardTrackingStartCycle || ''}
+                                disabled={recalculatingId === b.id}
+                                onChange={async e => {
+                                  const val = e.target.value;
+                                  setRecalculatingId(b.id);
+                                  try {
+                                    await onSetCardTrackingStartCycle(b.id, val || null);
+                                  } finally {
+                                    setRecalculatingId(null);
+                                  }
+                                }}
+                                className="bg-[#F2F2F7] dark:bg-[#2C2C2E] border border-black/[0.06] dark:border-white/10 rounded-full px-2 py-0.5 text-[10px] font-semibold text-[#1D1D1F] dark:text-white focus:outline-none cursor-pointer"
+                              >
+                                <option value="">Todos los ciclos</option>
+                                {cycleOptions.map(c => (
+                                  <option key={c.cycleKey} value={c.cycleKey}>
+                                    Desde {c.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     ) : (
                       <div className="bg-[#FF9F0A]/10 border border-[#FF9F0A]/30 rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-[11px]">
@@ -1346,9 +1436,49 @@ export default function BudgetsPage({
                       </div>
                     )}
 
-                    {/* Real-world Credit Card Cycle Progression (Previous Cycle Unpaid + Payments Made In Window -> Cycle Before) */}
-                    {cycleInfo && (
+                    {/* Real-world Credit Card Cycle Progression (or Incomplete History Notice before trackingStartCycle / anchorDate) */}
+                    {cycleInfo && isHistoricalCardCycle && (
+                      <div className="bg-white dark:bg-[#1f1f1f] border border-[#B9CEE8]/40 rounded-xl p-3 space-y-1.5 text-[11px] tabular-nums">
+                        <div className="text-[#0E0E11] dark:text-[#B9CEE8] font-semibold leading-snug">
+                          {isPreAnchorCycle && !isPreTrackingCycle
+                            ? `Ciclo histórico cerrado antes de la fecha del balance inicial (${b.balanceAnchorDate})`
+                            : `Ciclo histórico parcial (el seguimiento completo inicia en ${formatMonthKeyLabel(cardTrackingStartCycle!)})`}
+                        </div>
+                        <p className="text-[10px] text-[#6E6E73] dark:text-zinc-400 leading-snug">
+                          {isPreAnchorCycle && !isPreTrackingCycle
+                            ? `Movimientos anteriores al ${b.balanceAnchorDate} permanecen en el historial sin sumarse ni inflar tu balance inicial ni la deuda actual.`
+                            : `Los cargos faltantes previos a ${formatMonthKeyLabel(cardTrackingStartCycle!)} ya están cubiertos por el balance inicial al entrar a ${formatMonthKeyLabel(cardTrackingStartCycle!)}. Aquí solo se listan los movimientos registrados de este mes sin arrastrar saldo artificial.`}
+                        </p>
+                        <div className="flex items-center justify-between text-[#6E6E73] dark:text-zinc-300 pt-1 border-t border-black/[0.05] dark:border-white/10">
+                          <span>Cargos registrados en este período ({cardChargesInCycle.length})</span>
+                          <span className="font-semibold text-[#1D1D1F] dark:text-white">
+                            {currencySymbol}{cycleChargesTotal.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between text-[#6E6E73] dark:text-zinc-300">
+                          <span>Pagos hechos en esta ventana ({cardPaymentsMadeInWindow.length})</span>
+                          <span className="font-semibold text-[#248A3D] dark:text-emerald-400">
+                            {currencySymbol}{paymentsMadeInWindowTotal.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                          </span>
+                        </div>
+                        {postCutoffPaymentsTotal > 0 && (
+                          <div className="flex items-center justify-between text-[#6E6E73] dark:text-zinc-300">
+                            <span>Pagos posteriores aplicados a este ciclo</span>
+                            <span className="font-semibold text-[#248A3D] dark:text-emerald-400">
+                              {currencySymbol}{postCutoffPaymentsTotal.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {cycleInfo && !isHistoricalCardCycle && (
                       <div className="bg-white dark:bg-[#1f1f1f] border border-black/[0.05] dark:border-white/10 rounded-xl p-3 space-y-1.5 text-[11px] tabular-nums">
+                        {preAnchorExcludedCountInCycle > 0 && b.balanceAnchorDate && (
+                          <div className="text-[10px] text-[#0071E3] dark:text-[#5AC8FA] bg-[#0071E3]/10 border border-[#0071E3]/20 rounded-lg px-2 py-1 leading-snug">
+                            {preAnchorExcludedCountInCycle} mov. previos al {b.balanceAnchorDate} excluidos (ya cubiertos por tu balance inicial).
+                          </div>
+                        )}
                         <div className="flex items-center justify-between text-[#6E6E73] dark:text-zinc-300">
                           <span>Balance ciclo anterior al iniciar</span>
                           <span className="font-semibold text-[#1D1D1F] dark:text-white">
@@ -1381,6 +1511,14 @@ export default function BudgetsPage({
                             +{currencySymbol}{cycleChargesTotal.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                           </span>
                         </div>
+                        {cycleCreditsTotal > 0 && (
+                          <div className="flex items-center justify-between text-[#6E6E73] dark:text-zinc-300">
+                            <span>− Cashback / Reembolsos del ciclo ({cardCreditsInCycle.length})</span>
+                            <span className="font-semibold text-[#248A3D] dark:text-emerald-400">
+                              -{currencySymbol}{cycleCreditsTotal.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                            </span>
+                          </div>
+                        )}
                         {postCutoffPaymentsTotal > 0 && (
                           <div className="flex items-center justify-between text-[#6E6E73] dark:text-zinc-300">
                             <span>− Pagos post-corte a este estado ({postCutoffPaymentsTowardDue.length})</span>
@@ -1733,7 +1871,8 @@ export default function BudgetsPage({
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span>
                             Inicial Previo: <strong className="text-[#1D1D1F] dark:text-white">{currencySymbol}{cardExplicitOpening.toLocaleString('en-US', { minimumFractionDigits: 2 })}</strong>
-                            {' · '}Neto Ledger: <strong className="text-[#1D1D1F] dark:text-white">{currencySymbol}{cardLedgerNetDebt.toLocaleString('en-US', { minimumFractionDigits: 2 })}</strong>
+                            {b.balanceAnchorDate ? ` (al ${b.balanceAnchorDate})` : ''}
+                            {' · '}Neto post-ancla: <strong className="text-[#1D1D1F] dark:text-white">{currencySymbol}{cardLedgerNetDebt.toLocaleString('en-US', { minimumFractionDigits: 2 })}</strong>
                           </span>
                           <div className="flex flex-wrap items-center gap-1.5">
                             {onReconcileRealBalance && (
@@ -1744,13 +1883,14 @@ export default function BudgetsPage({
                                     setAdjustingBudgetId(null);
                                   } else {
                                     setAdjustingBudgetId(b.id);
-                                    setAdjustMode('real_balance');
                                     setAdjustBalInput(String(usedBalance));
+                                    setAdjustOpeningInput(String(cardExplicitOpening));
+                                    setAdjustAnchorDateInput(b.balanceAnchorDate || '');
                                   }
                                 }}
                                 className="px-2 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/10 hover:opacity-80 text-[#1D1D1F] dark:text-white font-semibold transition cursor-pointer"
                               >
-                                {adjustingBudgetId === b.id ? 'Cerrar' : 'Ajustar Balance / Inicial'}
+                                {adjustingBudgetId === b.id ? 'Cerrar' : 'Ajustar Números / Fecha'}
                               </button>
                             )}
                             {hasCardLedgerDrift && onLockOpeningBalance && (
@@ -1791,85 +1931,124 @@ export default function BudgetsPage({
                           </div>
                         </div>
 
+                        {b.balanceAnchorDate && (
+                          <div className="text-[10px] text-[#0071E3] dark:text-[#5AC8FA] leading-snug">
+                            Balance inicial fijado al <strong>{b.balanceAnchorDate}</strong> · movimientos previos no inflan esta deuda.
+                          </div>
+                        )}
+
                         {adjustingBudgetId === b.id && onReconcileRealBalance && (() => {
-                          const typedVal = parseFloat(adjustBalInput);
-                          const validVal = !isNaN(typedVal) && typedVal >= 0;
-                          const ledgerDiff = Number(((ccSummary?.allTimeCharges || 0) - (ccSummary?.allTimePayments || 0)).toFixed(2));
-                          const previewOther = validVal
-                            ? adjustMode === 'real_balance'
-                              ? Math.max(0, Number((typedVal - ledgerDiff).toFixed(2)))
-                              : Math.max(0, Number((typedVal + ledgerDiff).toFixed(2)))
-                            : 0;
+                          const typedUsedVal = parseFloat(adjustBalInput);
+                          const typedOpeningVal = parseFloat(adjustOpeningInput);
+                          const validUsed = !isNaN(typedUsedVal) && typedUsedVal >= 0;
+                          const validOpening = !isNaN(typedOpeningVal) && typedOpeningVal >= 0;
+                          const cleanAdjustAnchor = /^\d{4}-\d{2}-\d{2}$/.test(adjustAnchorDateInput.trim())
+                            ? adjustAnchorDateInput.trim()
+                            : undefined;
+                          const anchorSum = calculateCreditCardCycleSummary(
+                            { ...b, balanceAnchorDate: cleanAdjustAnchor },
+                            null,
+                            fullLedgerTransactions
+                          );
+                          const ledgerDiff = anchorSum.trackedLedgerDiff;
                           return (
-                            <div className="bg-[#F5F5F7] dark:bg-[#2C2C2E]/70 border border-black/[0.06] dark:border-white/10 rounded-xl p-2 space-y-1.5">
-                              <div className="flex gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setAdjustMode('real_balance');
-                                    setAdjustBalInput(String(usedBalance));
-                                  }}
-                                  className={`px-2 py-0.5 rounded-full text-[10px] font-semibold transition cursor-pointer ${
-                                    adjustMode === 'real_balance'
-                                      ? 'bg-[#0E0E11] dark:bg-[#B9CEE8] text-white dark:text-[#0E0E11]'
-                                      : 'bg-white dark:bg-[#1C1C1E] text-[#86868B]'
-                                  }`}
-                                >
-                                  Balance Usado Real Hoy
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setAdjustMode('opening_balance');
-                                    setAdjustBalInput(String(cardExplicitOpening || cardUnregisteredShortfall || 0));
-                                  }}
-                                  className={`px-2 py-0.5 rounded-full text-[10px] font-semibold transition cursor-pointer ${
-                                    adjustMode === 'opening_balance'
-                                      ? 'bg-[#0E0E11] dark:bg-[#B9CEE8] text-white dark:text-[#0E0E11]'
-                                      : 'bg-white dark:bg-[#1C1C1E] text-[#86868B]'
-                                  }`}
-                                >
-                                  Balance Inicial (Ciclo Oct)
-                                </button>
+                            <div className="bg-[#F5F5F7] dark:bg-[#2C2C2E]/70 border border-black/[0.06] dark:border-white/10 rounded-xl p-2.5 space-y-2">
+                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                <div>
+                                  <label className="text-[10px] text-[#86868B] block mb-1">
+                                    Balance Usado en la Fecha ({currencySymbol})
+                                  </label>
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    value={adjustBalInput}
+                                    onChange={e => setAdjustBalInput(e.target.value)}
+                                    placeholder="Deuda en esta fecha"
+                                    className="w-full bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-lg px-2 py-1 text-[11px] text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-[#0071E3]"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="text-[10px] text-[#86868B] block mb-1">
+                                    Balance Inicial Ciclos Ant. ({currencySymbol})
+                                  </label>
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    value={adjustOpeningInput}
+                                    onChange={e => setAdjustOpeningInput(e.target.value)}
+                                    placeholder="Saldo inicial previo"
+                                    className="w-full bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-lg px-2 py-1 text-[11px] text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-[#0071E3]"
+                                  />
+                                </div>
+                                <div>
+                                  <div className="flex items-center justify-between gap-1 mb-1">
+                                    <label className="text-[10px] text-[#86868B]">Fecha del Balance</label>
+                                    <div className="flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => setAdjustAnchorDateInput(getTodayIsoLocal())}
+                                        className="text-[10px] font-semibold text-[#0071E3] hover:underline"
+                                      >
+                                        Hoy
+                                      </button>
+                                      {adjustAnchorDateInput && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setAdjustAnchorDateInput('')}
+                                          className="text-[10px] font-semibold text-[#86868B] hover:text-[#FF3B30]"
+                                          title="Quitar fecha"
+                                        >
+                                          ✕
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <input
+                                    type="date"
+                                    value={adjustAnchorDateInput}
+                                    onChange={e => setAdjustAnchorDateInput(e.target.value)}
+                                    className="w-full bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-lg px-2 py-1 text-[11px] text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-[#0071E3]"
+                                  />
+                                </div>
                               </div>
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <input
-                                  type="number"
-                                  step="0.01"
-                                  min="0"
-                                  value={adjustBalInput}
-                                  onChange={e => setAdjustBalInput(e.target.value)}
-                                  placeholder={adjustMode === 'real_balance' ? 'Deuda actual en el banco' : 'Saldo cierre ciclo anterior'}
-                                  className="flex-1 min-w-[120px] bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-lg px-2 py-1 text-[11px] text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-[#0071E3]"
-                                />
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                                <span className="text-[10px] text-[#6E6E73] dark:text-zinc-400">
+                                  Se guardan tus montos exactos sin sumar ni restar transacciones previas{cleanAdjustAnchor ? ` al ${cleanAdjustAnchor}` : ''}.
+                                  {validOpening && Math.abs((typedOpeningVal + ledgerDiff) - (validUsed ? typedUsedVal : 0)) > 0.01 ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => setAdjustBalInput(String(Math.max(0, Number((typedOpeningVal + ledgerDiff).toFixed(2)))))}
+                                      className="ml-1.5 text-[#0071E3] font-semibold hover:underline"
+                                    >
+                                      (Sincronizar Usado = {currencySymbol}{Math.max(0, Number((typedOpeningVal + ledgerDiff).toFixed(2))).toLocaleString('en-US', { minimumFractionDigits: 2 })})
+                                    </button>
+                                  ) : null}
+                                </span>
                                 <button
                                   type="button"
-                                  disabled={!validVal || recalculatingId === b.id}
+                                  disabled={!validUsed || !validOpening || recalculatingId === b.id}
                                   onClick={async () => {
-                                    if (!validVal) return;
+                                    if (!validUsed || !validOpening) return;
                                     setRecalculatingId(b.id);
                                     try {
-                                      await onReconcileRealBalance(
-                                        b.id,
-                                        adjustMode === 'real_balance'
-                                          ? { newBalance: typedVal, mode: 'adjust_opening_from_balance' }
-                                          : { newOpeningBalance: typedVal, mode: 'apply_opening_and_recalc_balance' }
-                                      );
+                                      await onReconcileRealBalance(b.id, {
+                                        newBalance: typedUsedVal,
+                                        newOpeningBalance: typedOpeningVal,
+                                        anchorDate: adjustAnchorDateInput,
+                                        mode: 'set_direct_card_numbers'
+                                      });
                                       setAdjustingBudgetId(null);
                                     } finally {
                                       setRecalculatingId(null);
                                     }
                                   }}
-                                  className="px-2.5 py-1 rounded-full bg-[#0E0E11] dark:bg-[#ECC7EC] text-white dark:text-[#0E0E11] font-semibold text-[10px] disabled:opacity-40 cursor-pointer"
+                                  className="px-3 py-1 rounded-full bg-[#0E0E11] dark:bg-[#ECC7EC] text-white dark:text-[#0E0E11] font-semibold text-[10px] disabled:opacity-40 cursor-pointer shrink-0"
                                 >
-                                  Aplicar
+                                  Guardar Números
                                 </button>
                               </div>
-                              <span className="text-[10px] text-[#6E6E73] dark:text-zinc-400 block">
-                                {adjustMode === 'real_balance'
-                                  ? `Calculará Balance Inicial Previo = ${currencySymbol}${previewOther.toLocaleString('en-US', { minimumFractionDigits: 2 })}`
-                                  : `Recalculará Balance Total Usado = ${currencySymbol}${previewOther.toLocaleString('en-US', { minimumFractionDigits: 2 })}`}
-                              </span>
                             </div>
                           );
                         })()}
@@ -1908,7 +2087,7 @@ export default function BudgetsPage({
                               </div>
                             ) : (
                               cycleAllTxs.map(({ tx: txItem, role }) => {
-                                const isPayment = role === 'window_payment' || role === 'cycle_settlement';
+                                const isPayment = role === 'window_payment' || role === 'cycle_settlement' || role === 'cycle_credit';
                                 const isPending = txItem.status === 'pending';
                                 return (
                                   <div
@@ -1933,6 +2112,11 @@ export default function BudgetsPage({
                                         {role === 'cycle_settlement' && (
                                           <span className="px-1.5 py-0.5 rounded-full text-[9px] font-semibold bg-[#0071E3]/15 text-[#0071E3] dark:text-[#5AC8FA] shrink-0">
                                             Pago Post-Corte
+                                          </span>
+                                        )}
+                                        {role === 'cycle_credit' && (
+                                          <span className="px-1.5 py-0.5 rounded-full text-[9px] font-semibold bg-[#34C759]/15 text-[#248A3D] dark:text-[#34C759] shrink-0">
+                                            Cashback / Reembolso
                                           </span>
                                         )}
                                       </div>
@@ -2053,7 +2237,9 @@ export default function BudgetsPage({
                     {/* Next Due Quota Quick Banner */}
                     {nextDueQuota && (() => {
                       const coveredByTransfer = unlinkedLoanTotal >= nextDueQuota.amount - 1.0;
-                      const partialRemDue = Math.max(0, Number((nextDueQuota.amount - unlinkedLoanTotal).toFixed(2)));
+                      const quotaPaidSoFar = Number(nextDueQuota.paidAmount || 0);
+                      const quotaRemaining = Math.max(0, Number((nextDueQuota.amount - quotaPaidSoFar).toFixed(2)));
+                      const partialRemDue = Math.max(0, Number((quotaRemaining - unlinkedLoanTotal).toFixed(2)));
                       return (
                         <div className="bg-[#AF52DE]/10 border border-[#AF52DE]/25 rounded-xl p-2.5 flex items-center justify-between gap-2 text-xs">
                           <div className="min-w-0">
@@ -2064,24 +2250,34 @@ export default function BudgetsPage({
                             <span className="text-[10px] text-[#6E6E73] dark:text-zinc-400 block mt-0.5 tabular-nums">
                               Principal: {currencySymbol}{nextDueQuota.principalAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })} • Interest: {currencySymbol}{nextDueQuota.interestAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                             </span>
+                            {quotaPaidSoFar > 0 && (
+                              <span className="text-[10px] text-[#248A3D] dark:text-[#34C759] font-medium block mt-0.5 tabular-nums">
+                                Abonado: {currencySymbol}{quotaPaidSoFar.toLocaleString('en-US', { minimumFractionDigits: 2 })} • Resta por pagar: {currencySymbol}{quotaRemaining.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                              </span>
+                            )}
                           </div>
-                          {onToggleLoanQuotaPaid && (
-                            <button
-                              type="button"
-                              onClick={() => onToggleLoanQuotaPaid(b.id, nextDueQuota.id)}
-                              className={`${
-                                coveredByTransfer
-                                  ? 'bg-[#0071E3] hover:bg-[#0077ED]'
-                                  : 'bg-[#AF52DE] hover:bg-purple-600'
-                              } text-white px-3 py-1.5 rounded-full text-[11px] font-semibold shrink-0 transition tabular-nums`}
-                            >
-                              {coveredByTransfer
-                                ? 'Apply Transfer'
-                                : unlinkedLoanTotal > 0
-                                ? `Pay Rem. ${currencySymbol}${partialRemDue.toLocaleString('en-US', { minimumFractionDigits: 2 })}`
-                                : `Pay ${currencySymbol}${nextDueQuota.amount.toLocaleString('en-US', { minimumFractionDigits: 2 })}`}
-                            </button>
-                          )}
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {onOpenPayLoanQuota && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenPayLoanQuota(b, nextDueQuota)}
+                                className="bg-[#AF52DE] hover:bg-purple-600 text-white px-3 py-1.5 rounded-full text-[11px] font-semibold transition tabular-nums"
+                              >
+                                {quotaPaidSoFar > 0
+                                  ? `Abonar / Pagar Restante (${currencySymbol}${quotaRemaining.toLocaleString('en-US', { minimumFractionDigits: 2 })})`
+                                  : `Pagar Cuota (${currencySymbol}${nextDueQuota.amount.toLocaleString('en-US', { minimumFractionDigits: 2 })})`}
+                              </button>
+                            )}
+                            {coveredByTransfer && onToggleLoanQuotaPaid && (
+                              <button
+                                type="button"
+                                onClick={() => onToggleLoanQuotaPaid(b.id, nextDueQuota.id)}
+                                className="bg-[#0071E3] hover:bg-[#0077ED] text-white px-2.5 py-1.5 rounded-full text-[11px] font-semibold transition"
+                              >
+                                Aplicar Transferencia
+                              </button>
+                            )}
+                          </div>
                         </div>
                       );
                     })()}
@@ -2200,47 +2396,82 @@ export default function BudgetsPage({
                     {/* Expandable Monthly Quotas Schedule */}
                     {isScheduleExpanded && loanQuotas.length > 0 && (
                       <div className="space-y-1 max-h-60 overflow-y-auto pr-1 scrollbar-thin pt-1">
-                        {loanQuotas.map(q => (
-                          <div
-                            key={q.id}
-                            className="flex items-center justify-between gap-2 py-1.5 px-2.5 rounded-xl bg-white dark:bg-[#1d1d1d] hover:bg-[#F2F2F7] dark:hover:bg-[#242424] border border-black/[0.03] dark:border-transparent transition text-xs"
-                          >
-                            <button
-                              type="button"
-                              onClick={() => onToggleLoanQuotaPaid && onToggleLoanQuotaPaid(b.id, q.id)}
-                              className="flex items-center gap-2 min-w-0 flex-1 text-left"
+                        {loanQuotas.map(q => {
+                          const quotaPaid = Number(q.paidAmount || 0);
+                          const quotaRem = Math.max(0, Number((q.amount - quotaPaid).toFixed(2)));
+                          return (
+                            <div
+                              key={q.id}
+                              className="flex items-center justify-between gap-2 py-1.5 px-2.5 rounded-xl bg-white dark:bg-[#1d1d1d] hover:bg-[#F2F2F7] dark:hover:bg-[#242424] border border-black/[0.03] dark:border-transparent transition text-xs"
                             >
-                              {q.isPaid ? (
-                                <CheckSquare className="w-4 h-4 text-[#AF52DE] shrink-0" />
-                              ) : (
-                                <Square className="w-4 h-4 text-[#86868B] hover:text-[#1D1D1F] dark:hover:text-zinc-300 shrink-0" />
-                              )}
-                              <div className="min-w-0">
-                                <span className={`font-medium block truncate tabular-nums ${q.isPaid ? 'line-through text-[#86868B]' : 'text-[#1D1D1F] dark:text-zinc-200'}`}>
-                                  Quota #{q.quotaNumber} • {q.dueDate}
-                                </span>
-                                <span className="text-[10px] text-[#86868B] block tabular-nums">
-                                  Prin: {currencySymbol}{q.principalAmount.toFixed(2)} | Int: {currencySymbol}{q.interestAmount.toFixed(2)} | Bal: {currencySymbol}{q.remainingBalance.toFixed(2)}
-                                </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (q.isPaid) {
+                                    onToggleLoanQuotaPaid && onToggleLoanQuotaPaid(b.id, q.id);
+                                  } else if (onOpenPayLoanQuota) {
+                                    onOpenPayLoanQuota(b, q);
+                                  } else if (onToggleLoanQuotaPaid) {
+                                    onToggleLoanQuotaPaid(b.id, q.id);
+                                  }
+                                }}
+                                className="flex items-center gap-2 min-w-0 flex-1 text-left"
+                              >
+                                {q.isPaid ? (
+                                  <CheckSquare className="w-4 h-4 text-[#AF52DE] shrink-0" />
+                                ) : (
+                                  <Square className="w-4 h-4 text-[#86868B] hover:text-[#1D1D1F] dark:hover:text-zinc-300 shrink-0" />
+                                )}
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-2">
+                                    <span className={`font-medium truncate tabular-nums ${q.isPaid ? 'line-through text-[#86868B]' : 'text-[#1D1D1F] dark:text-zinc-200'}`}>
+                                      Quota #{q.quotaNumber} • {q.dueDate}
+                                    </span>
+                                    {!q.isPaid && quotaPaid > 0 && (
+                                      <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded-full bg-[#34C759]/15 text-[#248A3D] dark:text-[#34C759] tabular-nums">
+                                        Abonado {currencySymbol}{quotaPaid.toFixed(2)}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <span className="text-[10px] text-[#86868B] block tabular-nums">
+                                    Prin: {currencySymbol}{q.principalAmount.toFixed(2)} | Int: {currencySymbol}{q.interestAmount.toFixed(2)} | Bal: {currencySymbol}{q.remainingBalance.toFixed(2)}
+                                  </span>
+                                </div>
+                              </button>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <div className="text-right">
+                                  <span className={`font-semibold tabular-nums block ${q.isPaid ? 'line-through text-[#86868B]' : 'text-[#1D1D1F] dark:text-white'}`}>
+                                    {currencySymbol}{q.amount.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                                  </span>
+                                  {!q.isPaid && quotaPaid > 0 && (
+                                    <span className="text-[10px] text-[#AF52DE] font-medium tabular-nums block">
+                                      Resta: {currencySymbol}{quotaRem.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                                    </span>
+                                  )}
+                                </div>
+                                {!q.isPaid && onOpenPayLoanQuota && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenPayLoanQuota(b, q)}
+                                    className="text-[10px] font-semibold px-2 py-1 rounded-full bg-[#AF52DE]/15 hover:bg-[#AF52DE]/25 text-[#8944AB] dark:text-purple-300 transition"
+                                  >
+                                    {quotaPaid > 0 ? 'Abonar' : 'Pagar'}
+                                  </button>
+                                )}
+                                {onDeleteLoanQuota && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onDeleteLoanQuota(b.id, q.id)}
+                                    className="text-[#86868B] hover:text-[#D70015] dark:hover:text-rose-400 p-0.5"
+                                    title="Delete Quota"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
                               </div>
-                            </button>
-                            <div className="flex items-center gap-2 shrink-0">
-                              <span className={`font-semibold tabular-nums ${q.isPaid ? 'line-through text-[#86868B]' : 'text-[#1D1D1F] dark:text-white'}`}>
-                                {currencySymbol}{q.amount.toLocaleString('en-US', { minimumFractionDigits: 2 })}
-                              </span>
-                              {onDeleteLoanQuota && (
-                                <button
-                                  type="button"
-                                  onClick={() => onDeleteLoanQuota(b.id, q.id)}
-                                  className="text-[#86868B] hover:text-[#D70015] dark:hover:text-rose-400 p-0.5"
-                                  title="Delete Quota"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              )}
                             </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
 
