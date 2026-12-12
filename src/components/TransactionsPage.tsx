@@ -25,7 +25,8 @@ import { Budget } from './BudgetsPage';
 import {
   parseDayOfMonth,
   getCreditCardCycleForMonth,
-  getTransactionCreditCardCycleKey,
+  getCreditCardTransactionDisplayCycleKey,
+  isCreditCardPaymentTx,
   shiftMonthKey,
   formatShortIsoDate,
   getCleanTransactionDisplay,
@@ -145,8 +146,12 @@ export default function TransactionsPage({
         if (t.budgetId !== filterBudgetId && t.transferToBudgetId !== filterBudgetId) return false;
       }
       if (filterMonth !== 'All') {
-        if (selectedCardCutoffDay && useCycleFilter) {
-          const txCycle = getTransactionCreditCardCycleKey(t.date || '', selectedCardCutoffDay, t.statementCycle);
+        if (selectedFilterBudget && selectedCardCutoffDay && useCycleFilter) {
+          const txCycle = getCreditCardTransactionDisplayCycleKey(
+            t,
+            selectedFilterBudget,
+            selectedCardCutoffDay
+          );
           if (txCycle !== filterMonth) return false;
         } else if (t.date && !t.date.startsWith(filterMonth)) {
           return false;
@@ -169,7 +174,7 @@ export default function TransactionsPage({
       }
       return true;
     });
-  }, [transactions, budgets, filterBudgetId, filterMonth, selectedCardCutoffDay, useCycleFilter, filterCategory, filterType, filterStatus]);
+  }, [transactions, budgets, filterBudgetId, filterMonth, selectedFilterBudget, selectedCardCutoffDay, useCycleFilter, filterCategory, filterType, filterStatus]);
 
   const handleSaveFilters = () => {
     localStorage.setItem('saved_tx_filter_month', filterMonth);
@@ -564,8 +569,9 @@ export default function TransactionsPage({
                     ? transferToBudget
                     : undefined;
                 const cardCutoffDay = cardBudget ? parseDayOfMonth(cardBudget.cutoffDate) : null;
+                const isCardPay = Boolean(cardBudget && isCreditCardPaymentTx(t, cardBudget));
                 const txCycleKey = cardBudget
-                  ? getTransactionCreditCardCycleKey(t.date || '', cardCutoffDay, t.statementCycle)
+                  ? getCreditCardTransactionDisplayCycleKey(t, cardBudget, cardCutoffDay)
                   : null;
                 const { displayTitle, displayNotes } = getCleanTransactionDisplay(
                   t,
@@ -616,7 +622,7 @@ export default function TransactionsPage({
                         )}
                         {txCycleKey && (
                           <span className="text-[10px] text-[#6B7280] dark:text-[#8C8E96] tabular-nums">
-                            · Ciclo {txCycleKey}
+                            · {isCardPay ? `Aplica Ciclo ${txCycleKey}` : `Ciclo ${txCycleKey}`}
                           </span>
                         )}
                         {t.status === 'pending' && (

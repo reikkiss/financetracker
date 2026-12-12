@@ -31,7 +31,6 @@ import {
   formatShortIsoDate,
   getCleanTransactionDisplay,
   evaluateCreditCardSoftCap,
-  getCreditCardGoldenRuleStatus,
   calculateCardInstallmentsSummary,
   isDebtPaymentTransfer,
   isPureInternalTransfer,
@@ -874,21 +873,15 @@ export default function DashboardPage({
                 ? calculateCreditCardCycleSummary(b, cycleInfo, fullLedgerTransactions)
                 : null;
               const cardCycleCharges = ccSummary?.cycleChargesTotal ?? 0;
+              const cardCycleUnlisted = ccSummary?.currentCycleUnlistedAdjustment ?? 0;
               const cardPriorUnpaid = ccSummary?.priorUnpaidRemaining ?? 0;
-              const cardWindowPayments = ccSummary?.paymentsMadeInWindowTotal ?? 0;
-              const cardAllTimeNet = ccSummary?.allTimeLedgerNetDebt ?? 0;
-              const cardAllTimeChargesCount = ccSummary?.allTimeChargesCount ?? 0;
-              const cardUntrackedPrior = ccSummary?.untrackedPriorDebt ?? 0;
-              const cardUnregisteredShortfall = ccSummary?.unregisteredFirstCycleShortfall ?? 0;
 
               const installmentSummary = isCredit
                 ? calculateCardInstallmentsSummary(b.installments)
                 : { activeCount: 0, monthlyQuotaTotal: 0, remainingCommittedTotal: 0 };
               const softCapEval = isCredit
-                ? evaluateCreditCardSoftCap(cardCycleCharges, b.softCap)
+                ? evaluateCreditCardSoftCap(cardCycleCharges + cardCycleUnlisted, b.softCap)
                 : { hasSoftCap: false, softCap: 0, cycleSpent: 0, pct: 0, level: 'none' as const, remainingToCap: 0, label: '' };
-              const goldenRule =
-                isCredit && cutoffDay ? getCreditCardGoldenRuleStatus(cutoffDay, dueDay) : null;
               const remainingCardLimit = isCredit
                 ? Math.max(0, limit - used - installmentSummary.remainingCommittedTotal)
                 : 0;
@@ -983,23 +976,23 @@ export default function DashboardPage({
                         <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-[#6B7280] dark:text-[#8C8E96] tabular-nums">
                           <span>
                             Ciclo {cycleInfo.periodLabel}:{' '}
-                            <strong className="text-[#0E0E11] dark:text-white">{formatAmt(cardCycleCharges)}</strong>
+                            <strong className="text-[#0E0E11] dark:text-white">
+                              {formatAmt(cardCycleCharges + cardCycleUnlisted)}
+                            </strong>
                           </span>
                           <span className="text-[10px]">
                             Corte {formatShortIsoDate(cycleInfo.cutoffDate)}
                             {cycleInfo.dueDate ? ` · Pago ${formatShortIsoDate(cycleInfo.dueDate)}` : ''}
                           </span>
                         </div>
-                        {(cardPriorUnpaid > 0 || cardWindowPayments > 0) && (
-                          <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] tabular-nums">
-                            <span className={cardPriorUnpaid > 0 ? 'text-amber-600 dark:text-amber-400 font-medium' : 'text-emerald-600 dark:text-emerald-400'}>
-                              {cardPriorUnpaid > 0 ? `Ant. sin pagar: ${formatAmt(cardPriorUnpaid)}` : 'Ciclo ant. saldado'}
-                            </span>
-                            {cardWindowPayments > 0 && (
-                              <span className="text-emerald-600 dark:text-emerald-400">
-                                Pagos (→ ant.): {formatAmt(cardWindowPayments)}
-                              </span>
-                            )}
+                        {cardCycleUnlisted > 0 && (
+                          <div className="text-[10px] text-amber-600 dark:text-amber-400 tabular-nums">
+                            Incl. +{formatAmt(cardCycleUnlisted)} sobregiro / cargos adicionales
+                          </div>
+                        )}
+                        {cardPriorUnpaid > 0 && (
+                          <div className="text-[10px] text-amber-600 dark:text-amber-400 font-medium tabular-nums">
+                            Ant. sin pagar: {formatAmt(cardPriorUnpaid)}
                           </div>
                         )}
                       </div>
@@ -1023,12 +1016,6 @@ export default function DashboardPage({
                       </div>
                     )}
 
-                    {isCredit && goldenRule && (
-                      <div className="text-[10px] text-[#6B7280] dark:text-[#8C8E96] leading-snug pt-0.5">
-                        {goldenRule.headline}
-                      </div>
-                    )}
-
                     {isCredit && installmentSummary.activeCount > 0 && (
                       <div className="text-[10px] text-[#6B7280] dark:text-[#ECC7EC] tabular-nums flex items-center justify-between gap-2">
                         <span>
@@ -1037,22 +1024,6 @@ export default function DashboardPage({
                         <span>Comprometido: {formatAmt(installmentSummary.remainingCommittedTotal)}</span>
                       </div>
                     )}
-
-                    {isCredit && cardUnregisteredShortfall > 0 && (ccSummary?.openingDebt || 0) <= 0.01 ? (
-                      <span className="text-[10px] text-amber-600 dark:text-amber-400 block">
-                        Ciclo inicial sin cargos (+{formatAmt(cardUnregisteredShortfall)}) · ajustar en Accounts
-                      </span>
-                    ) : isCredit && cardUntrackedPrior > 0 ? (
-                      <span className="text-[10px] text-amber-600 dark:text-amber-400 block">
-                        Inicial sin fijar ({formatAmt(cardUntrackedPrior)}) · fijar en Accounts
-                      </span>
-                    ) : isCredit && used > 0 && cardCycleCharges === 0 ? (
-                      <span className="text-[10px] text-[#6B7280] dark:text-[#8C8E96] block">
-                        {cardAllTimeChargesCount > 0 && cardAllTimeNet > 0
-                          ? 'Balance carried from prior cycles'
-                          : 'Opening balance · sync in Accounts'}
-                      </span>
-                    ) : null}
 
                     {(isCredit || isStandard) && limit > 0 && (
                       <div className="flex items-center justify-between text-[11px] text-[#6B7280] dark:text-[#8C8E96] tabular-nums pt-0.5">

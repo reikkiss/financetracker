@@ -12,10 +12,9 @@ import {
   parseDayOfMonth,
   getActiveCreditCardCycleKey,
   getCreditCardCycleForMonth,
-  getRecentCreditCardCycles,
   formatShortIsoDate,
   calculateLiquidAccountLedgerSummary,
-  calculateCreditCardCycleSummary,
+  calculateCreditCardUsedFromAnchor,
   getTodayIsoLocal
 } from '../utils/financeMath';
 
@@ -49,6 +48,8 @@ export default function EditBudgetModal({
   const [openingBalance, setOpeningBalance] = useState('');
   const [balanceAnchorDate, setBalanceAnchorDate] = useState('');
   const [creditUsedBalance, setCreditUsedBalance] = useState('');
+  const [cardBalanceMode, setCardBalanceMode] = useState<'today' | 'at_anchor'>('today');
+  const [cardAnchorUsedInput, setCardAnchorUsedInput] = useState('');
   const [apr, setApr] = useState('');
   const [overdraftPercentage, setOverdraftPercentage] = useState('');
   const [cutoffDate, setCutoffDate] = useState('');
@@ -111,14 +112,44 @@ export default function EditBudgetModal({
           budget.openingBalance !== undefined && budget.openingBalance !== null
             ? Math.max(0, Number(budget.openingBalance))
             : 0;
+        const cleanAnchorOnOpen =
+          budget.balanceAnchorDate && /^\d{4}-\d{2}-\d{2}$/.test(budget.balanceAnchorDate.trim().slice(0, 10))
+            ? budget.balanceAnchorDate.trim().slice(0, 10)
+            : undefined;
+        let initialUsedDisplay = currentUsed;
+        if (cleanAnchorOnOpen) {
+          const rolledOnOpen = calculateCreditCardUsedFromAnchor(
+            {
+              ...budget,
+              accountType: 'credit_card',
+              openingBalance: resolvedOpening,
+              balanceAnchorDate: cleanAnchorOnOpen
+            },
+            transactions
+          );
+          const diffFromRolled = Number((currentUsed - rolledOnOpen.usedToday).toFixed(2));
+          const trackedCharges = rolledOnOpen.postAnchorSummary.trackedCharges;
+          const isStaleMismatch =
+            Math.abs(diffFromRolled) > 0.01 &&
+            (diffFromRolled < 0 ||
+              trackedCharges <= 0.01 ||
+              diffFromRolled > Math.max(1500, trackedCharges * 0.35));
+          if (isStaleMismatch) {
+            initialUsedDisplay = rolledOnOpen.usedToday;
+          }
+        }
         setOpeningBalance(String(resolvedOpening));
-        setBalanceAnchorDate(budget.balanceAnchorDate || '');
-        setCreditUsedBalance(String(currentUsed));
+        setBalanceAnchorDate(cleanAnchorOnOpen || '');
+        setCreditUsedBalance(String(initialUsedDisplay));
+        setCardBalanceMode('today');
+        setCardAnchorUsedInput(String(resolvedOpening));
         setTrackingStartCycle(budget.trackingStartCycle || '');
       } else {
         setOpeningBalance('');
         setBalanceAnchorDate('');
         setCreditUsedBalance('');
+        setCardBalanceMode('today');
+        setCardAnchorUsedInput('');
         setTrackingStartCycle('');
       }
       setApr(budget.apr !== undefined ? String(budget.apr) : '');
@@ -220,10 +251,34 @@ export default function EditBudgetModal({
         openingBalance.trim() !== ''
           ? Math.max(0, Number((parseFloat(openingBalance) || 0).toFixed(2)))
           : undefined;
-      nextActualUsedAmount =
-        creditUsedBalance !== ''
-          ? Math.max(0, Number((parseFloat(creditUsedBalance) || 0).toFixed(2)))
-          : budget.actualUsedAmount ?? 0;
+      const cleanAnchorForSave = /^\d{4}-\d{2}-\d{2}$/.test(balanceAnchorDate.trim())
+        ? balanceAnchorDate.trim()
+        : undefined;
+      if (cardBalanceMode === 'at_anchor' && cleanAnchorForSave) {
+        const anchorUsedVal =
+          cardAnchorUsedInput.trim() !== ''
+            ? Math.max(0, Number((parseFloat(cardAnchorUsedInput) || 0).toFixed(2)))
+            : computedOpeningBalance ?? 0;
+        computedOpeningBalance = anchorUsedVal;
+        const rolled = calculateCreditCardUsedFromAnchor(
+          {
+            ...budget,
+            accountType: 'credit_card',
+            cutoffDate: cutoffDate || budget.cutoffDate,
+            trackingStartCycle: trackingStartCycle || undefined,
+            openingBalance: anchorUsedVal,
+            balanceAnchorDate: cleanAnchorForSave
+          },
+          transactions,
+          anchorUsedVal
+        );
+        nextActualUsedAmount = rolled.usedToday;
+      } else {
+        nextActualUsedAmount =
+          creditUsedBalance !== ''
+            ? Math.max(0, Number((parseFloat(creditUsedBalance) || 0).toFixed(2)))
+            : budget.actualUsedAmount ?? 0;
+      }
     } else if (accountType === 'loan') {
       const principal = Math.max(0, parseFloat(creditLimit) || 0);
       const parsedApr = Math.max(0, parseFloat(apr) || 0);
@@ -493,48 +548,43 @@ export default function EditBudgetModal({
                     const cleanAnchor = /^\d{4}-\d{2}-\d{2}$/.test(balanceAnchorDate.trim())
                       ? balanceAnchorDate.trim()
                       : undefined;
-                    const effectiveCardForPreview = {
-                      ...budget,
-                      cutoffDate: cutoffDate || budget.cutoffDate,
-                      trackingStartCycle: trackingStartCycle || undefined,
-                      balanceAnchorDate: cleanAnchor
+                    const parsedOpening = Math.max(0, Number((parseFloat(openingBalance) || 0).toFixed(2)));
+                    const computeUsedForParams = (
+                      nextOpeningVal: number,
+                      nextAnchorVal?: string,
+                      nextCutoffVal?: string,
+                      nextTrackVal?: string,
+                      anchorBaseUsed?: number
+                    ) => {
+                      return calculateCreditCardUsedFromAnchor(
+                        {
+                          ...budget,
+                          accountType: 'credit_card',
+                          cutoffDate: nextCutoffVal || cutoffDate || budget.cutoffDate,
+                          trackingStartCycle: nextTrackVal !== undefined ? nextTrackVal || undefined : trackingStartCycle || undefined,
+                          openingBalance: nextOpeningVal,
+                          balanceAnchorDate: nextAnchorVal
+                        },
+                        transactions,
+                        anchorBaseUsed
+                      );
                     };
-                    const ccSum = calculateCreditCardCycleSummary(effectiveCardForPreview, null, transactions);
-                    const netLedgerDebt = ccSum.trackedLedgerDiff;
-                    const cDayModal = parseDayOfMonth(cutoffDate) || parseDayOfMonth(budget.cutoffDate) || 15;
-                    const dDayModal = parseDayOfMonth(dueDate) || parseDayOfMonth(budget.dueDate);
-                    const startCycleOptions = getRecentCreditCardCycles(
-                      cDayModal,
-                      dDayModal,
-                      getActiveCreditCardCycleKey(cDayModal),
-                      8,
-                      1
+
+                    const anchorUsedParsed =
+                      cardAnchorUsedInput.trim() !== ''
+                        ? Math.max(0, Number((parseFloat(cardAnchorUsedInput) || 0).toFixed(2)))
+                        : parsedOpening;
+                    const rolledPreview = computeUsedForParams(
+                      parsedOpening,
+                      cleanAnchor,
+                      cutoffDate || budget.cutoffDate,
+                      trackingStartCycle,
+                      cardBalanceMode === 'at_anchor' && cleanAnchor ? anchorUsedParsed : undefined
                     );
-                    const calcExpectedUsed = Math.max(
-                      0,
-                      Number(((parseFloat(openingBalance) || 0) + netLedgerDebt).toFixed(2))
-                    );
-                    const curTypedUsed = Math.max(0, Number((parseFloat(creditUsedBalance) || 0).toFixed(2)));
+                    const netLedgerDebt = rolledPreview.postAnchorNetDelta;
+                    const calcExpectedUsed = rolledPreview.usedToday;
                     return (
                       <div className="bg-white dark:bg-[#1C1C1E] border border-black/[0.06] dark:border-white/10 rounded-xl p-2.5 space-y-2.5">
-                        <div>
-                          <label className="text-[10px] text-[#86868B] block mb-1">
-                            1er Ciclo Completo (si meses anteriores tienen cargos faltantes)
-                          </label>
-                          <select
-                            value={trackingStartCycle}
-                            onChange={e => setTrackingStartCycle(e.target.value)}
-                            className="w-full bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-amber-500 cursor-pointer"
-                          >
-                            <option value="">Todos los ciclos desde el inicio</option>
-                            {startCycleOptions.map(c => (
-                              <option key={c.cycleKey} value={c.cycleKey}>
-                                Desde {c.label} ({c.periodLabel})
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                           <div>
                             <label className="text-[10px] text-[#86868B] block mb-1">
@@ -545,72 +595,147 @@ export default function EditBudgetModal({
                               step="0.01"
                               min="0"
                               value={openingBalance}
-                              onChange={e => setOpeningBalance(e.target.value)}
+                              onChange={e => {
+                                const val = e.target.value;
+                                setOpeningBalance(val);
+                                const nextOpen = Math.max(0, Number((parseFloat(val) || 0).toFixed(2)));
+                                if (cardBalanceMode === 'at_anchor') {
+                                  setCardAnchorUsedInput(val);
+                                }
+                                const nextRolled = computeUsedForParams(nextOpen, cleanAnchor);
+                                setCreditUsedBalance(String(nextRolled.usedToday));
+                              }}
                               className="w-full bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-amber-500"
                             />
                           </div>
                           <div>
                             <div className="flex items-center justify-between gap-1 mb-1">
                               <label className="text-[10px] text-[#86868B]">
-                                Fecha de este balance (opc.)
+                                Fecha del ajuste inicial (opc.)
                               </label>
-                              <div className="flex items-center gap-2">
+                              {balanceAnchorDate && (
                                 <button
                                   type="button"
-                                  onClick={() => setBalanceAnchorDate(getTodayIsoLocal())}
-                                  className="text-[10px] font-semibold text-[#0071E3] hover:underline"
+                                  onClick={() => {
+                                    setBalanceAnchorDate('');
+                                    setCardBalanceMode('today');
+                                    const nextRolled = computeUsedForParams(parsedOpening, undefined);
+                                    setCreditUsedBalance(String(nextRolled.usedToday));
+                                  }}
+                                  className="text-[10px] font-semibold text-[#86868B] hover:text-[#FF3B30]"
                                 >
-                                  Hoy
+                                  Quitar
                                 </button>
-                                {balanceAnchorDate && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setBalanceAnchorDate('')}
-                                    className="text-[10px] font-semibold text-[#86868B] hover:text-[#FF3B30]"
-                                  >
-                                    Quitar
-                                  </button>
-                                )}
-                              </div>
+                              )}
                             </div>
                             <input
                               type="date"
                               value={balanceAnchorDate}
-                              onChange={e => setBalanceAnchorDate(e.target.value)}
+                              onChange={e => {
+                                const nextDate = e.target.value;
+                                setBalanceAnchorDate(nextDate);
+                                const nextClean = /^\d{4}-\d{2}-\d{2}$/.test(nextDate.trim()) ? nextDate.trim() : undefined;
+                                if (!nextClean) setCardBalanceMode('today');
+                                const nextRolled = computeUsedForParams(
+                                  parsedOpening,
+                                  nextClean,
+                                  cutoffDate || budget.cutoffDate,
+                                  trackingStartCycle,
+                                  cardBalanceMode === 'at_anchor' && nextClean ? anchorUsedParsed : undefined
+                                );
+                                setCreditUsedBalance(String(nextRolled.usedToday));
+                              }}
                               className="w-full bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-amber-500"
                             />
                           </div>
                         </div>
 
-                        <div>
-                          <label className="text-[10px] text-[#86868B] block mb-1">
-                            Balance Usado en la Fecha / Actual ({currencySymbol})
-                          </label>
-                          <input
-                            type="number"
-                            step="0.01"
-                            min="0"
-                            value={creditUsedBalance}
-                            onChange={e => setCreditUsedBalance(e.target.value)}
-                            className="w-full bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-amber-500"
-                          />
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <label className="text-[10px] text-[#86868B]">
+                              {cardBalanceMode === 'at_anchor' && cleanAnchor
+                                ? `Balance Usado exactamente el ${cleanAnchor} (${currencySymbol})`
+                                : `Balance Total Usado HOY (${currencySymbol})`}
+                            </label>
+                            {cleanAnchor && (
+                              <div className="flex items-center gap-1 bg-[#F5F5F7] dark:bg-[#2C2C2E] p-0.5 rounded-lg text-[10px]">
+                                <button
+                                  type="button"
+                                  onClick={() => setCardBalanceMode('today')}
+                                  className={`px-2 py-0.5 rounded-md font-semibold transition ${
+                                    cardBalanceMode === 'today'
+                                      ? 'bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white shadow-sm'
+                                      : 'text-[#86868B]'
+                                  }`}
+                                >
+                                  Usado hoy
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setCardBalanceMode('at_anchor');
+                                    setCardAnchorUsedInput(String(parsedOpening));
+                                    const nextRolled = computeUsedForParams(
+                                      parsedOpening,
+                                      cleanAnchor,
+                                      cutoffDate || budget.cutoffDate,
+                                      trackingStartCycle,
+                                      parsedOpening
+                                    );
+                                    setCreditUsedBalance(String(nextRolled.usedToday));
+                                  }}
+                                  className={`px-2 py-0.5 rounded-md font-semibold transition ${
+                                    cardBalanceMode === 'at_anchor'
+                                      ? 'bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white shadow-sm'
+                                      : 'text-[#86868B]'
+                                  }`}
+                                >
+                                  Balance al {cleanAnchor}
+                                </button>
+                              </div>
+                            )}
+                          </div>
+
+                          {cardBalanceMode === 'at_anchor' && cleanAnchor ? (
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              value={cardAnchorUsedInput}
+                              onChange={e => {
+                                const val = e.target.value;
+                                setCardAnchorUsedInput(val);
+                                setOpeningBalance(val);
+                                const nextAnchorUsed = Math.max(0, Number((parseFloat(val) || 0).toFixed(2)));
+                                const nextRolled = computeUsedForParams(
+                                  nextAnchorUsed,
+                                  cleanAnchor,
+                                  cutoffDate || budget.cutoffDate,
+                                  trackingStartCycle,
+                                  nextAnchorUsed
+                                );
+                                setCreditUsedBalance(String(nextRolled.usedToday));
+                              }}
+                              className="w-full bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-amber-500"
+                            />
+                          ) : (
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              value={creditUsedBalance}
+                              onChange={e => setCreditUsedBalance(e.target.value)}
+                              className="w-full bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-amber-500"
+                            />
+                          )}
                         </div>
 
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-[#86868B] tabular-nums">
+                        <div className="text-[10px] text-[#86868B] tabular-nums">
                           <span>
                             {cleanAnchor
-                              ? `Movimientos anteriores al ${cleanAnchor} no inflan ni alteran estos montos.`
-                              : 'Estos valores se guardan directo sin sumar ni restar transacciones previas.'}
+                              ? `Desde ${cleanAnchor}: Inicial ${currencySymbol}${(cardBalanceMode === 'at_anchor' ? anchorUsedParsed : parsedOpening).toLocaleString('en-US', { minimumFractionDigits: 2 })} ${netLedgerDebt >= 0 ? '+' : '−'} Mov. desde ${cleanAnchor} (${currencySymbol}${Math.abs(netLedgerDebt).toLocaleString('en-US', { minimumFractionDigits: 2 })}) = ${currencySymbol}${calcExpectedUsed.toLocaleString('en-US', { minimumFractionDigits: 2 })} hoy. Movimientos previos al ${cleanAnchor} no inflan la deuda.`
+                              : 'Ingresa la fecha real del balance inicial (no el día en que haces el ajuste) para sumar automáticamente los cargos desde esa fecha.'}
                           </span>
-                          {Math.abs(calcExpectedUsed - curTypedUsed) > 0.01 && (
-                            <button
-                              type="button"
-                              onClick={() => setCreditUsedBalance(String(calcExpectedUsed))}
-                              className="text-[#0071E3] font-semibold hover:underline shrink-0"
-                            >
-                              Calcular Usado post-fecha ({currencySymbol}{calcExpectedUsed.toLocaleString('en-US', { minimumFractionDigits: 2 })})
-                            </button>
-                          )}
                         </div>
                       </div>
                     );

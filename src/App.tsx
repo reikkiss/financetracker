@@ -23,7 +23,6 @@ import {
   setDoc,
   updateDoc,
   deleteDoc,
-  deleteField,
   writeBatch,
   query,
   where
@@ -46,12 +45,14 @@ import {
   isPureInternalTransfer,
   isRealExpenseTransaction,
   getTransactionExpenseCategory,
-  calculateLiquidAccountLedgerSummary,
   calculateCreditCardCycleSummary,
   doesTransactionBelongToAccountDirect,
   getTodayIsoLocal,
   shouldRouteTransactionToOpeningBalance,
-  isTransactionPreCardAnchor
+  isTransactionPreCardAnchor,
+  parseDayOfMonth,
+  getActiveCreditCardCycleKey,
+  getCreditCardCycleForMonth
 } from './utils/financeMath';
 import TransactionsPage from './components/TransactionsPage';
 import SettingsPage from './components/SettingsPage';
@@ -339,7 +340,48 @@ export default function App() {
         if (bIdx !== -1) return 1;
         return (a.name || a.category || '').localeCompare(b.name || b.category || '');
       });
-      setBudgets(fetchedBudgets);
+      const healedCards: Array<{ id: string; nextUsed: number }> = [];
+      const reconciledBudgets = fetchedBudgets.map(b => {
+        if (b.accountType !== 'credit_card') return b;
+        const ccSum = calculateCreditCardCycleSummary(b, null, fetchedTxs);
+        const wasDeflatedByPriorPayment =
+          ccSum.unbackedPriorPaymentsTotal > 0.01 &&
+          Math.abs(ccSum.usedBalance - ccSum.flatLedgerNetDebt) <= 0.05;
+        const wasInflatedByUnappliedCredits =
+          ccSum.trackedCreditsTotal > 0.01 &&
+          Math.abs(ccSum.usedBalance - (ccSum.allTimeLedgerNetDebt + ccSum.trackedCreditsTotal)) <= 0.05;
+        const wasFrozenAtAnchorMissingPostAnchor =
+          Boolean(ccSum.anchorDate) &&
+          ccSum.trackedLedgerDiff > 0.01 &&
+          ccSum.usedBalance < ccSum.allTimeLedgerNetDebt - 0.01;
+        const preAnchorNet = Number(
+          ((ccSum.allTimeCharges - ccSum.allTimePayments) - (ccSum.trackedCharges - ccSum.trackedPayments)).toFixed(2)
+        );
+        const wasInflatedByPreAnchorTransactions =
+          Boolean(ccSum.anchorDate) &&
+          ((preAnchorNet > 0.01 &&
+            Math.abs(ccSum.usedBalance - (ccSum.allTimeLedgerNetDebt + preAnchorNet)) <= 0.05) ||
+            (ccSum.trackedCharges <= 0.01 &&
+              ccSum.trackedPayments <= 0.01 &&
+              Math.abs(ccSum.usedBalance - ccSum.allTimeLedgerNetDebt) > 0.01));
+        if (
+          (wasDeflatedByPriorPayment ||
+            wasInflatedByUnappliedCredits ||
+            wasFrozenAtAnchorMissingPostAnchor ||
+            wasInflatedByPreAnchorTransactions) &&
+          Math.abs(ccSum.allTimeLedgerNetDebt - ccSum.usedBalance) > 0.01
+        ) {
+          healedCards.push({ id: b.id, nextUsed: ccSum.allTimeLedgerNetDebt });
+          return { ...b, actualUsedAmount: ccSum.allTimeLedgerNetDebt };
+        }
+        return b;
+      });
+      setBudgets(reconciledBudgets);
+      for (const cardFix of healedCards) {
+        updateDoc(doc(db, 'budgets', cardFix.id), { actualUsedAmount: cardFix.nextUsed }).catch(err =>
+          console.warn(`Auto-reconcile credit card ${cardFix.id} failed:`, err)
+        );
+      }
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, 'transactions/budgets');
     }
@@ -519,7 +561,8 @@ export default function App() {
 
   const applySingleTxInMemory = (
     tx: Transaction,
-    budgetList: Budget[]
+    budgetList: Budget[],
+    currentLedgerTxs?: Transaction[]
   ): { enrichedTx: Transaction; nextBudgets: Budget[]; touchedIds: string[] } => {
     if (tx.emailOutcome === 'declined') {
       return { enrichedTx: tx, nextBudgets: budgetList, touchedIds: [] };
@@ -530,10 +573,28 @@ export default function App() {
     const working = budgetList.map(b => ({ ...b }));
     const touchedIds = new Set<string>();
     let enrichedTx: Transaction = { ...tx };
+    const ledgerBefore = currentLedgerTxs ?? transactionsRef.current;
+    const ledgerAfter = [tx, ...ledgerBefore.filter(t => t.id !== tx.id)];
 
     const isLiquid = (b?: Budget) => b?.accountType === 'bank_account' || b?.accountType === 'debit_account';
     const isCreditCard = (b?: Budget) => b?.accountType === 'credit_card';
     const isLoan = (b?: Budget) => b?.accountType === 'loan';
+
+    const applyCreditCardTxDelta = (card: Budget) => {
+      if (isTransactionPreCardAnchor(tx, card)) return;
+      const baseSum = calculateCreditCardCycleSummary(card, null, ledgerBefore);
+      const cardWithOpening: Budget =
+        baseSum.openingDebt > 0 && (Number(card.openingBalance) || 0) <= 0
+          ? { ...card, openingBalance: baseSum.openingDebt }
+          : card;
+      const beforeDebt = calculateCreditCardCycleSummary(cardWithOpening, null, ledgerBefore).allTimeLedgerNetDebt;
+      const afterDebt = calculateCreditCardCycleSummary(cardWithOpening, null, ledgerAfter).allTimeLedgerNetDebt;
+      const delta = Number((afterDebt - beforeDebt).toFixed(2));
+      if (Math.abs(delta) > 0.001) {
+        card.actualUsedAmount = Math.max(0, Number(((card.actualUsedAmount || 0) + delta).toFixed(2)));
+        touchedIds.add(card.id);
+      }
+    };
 
     const applyLoanPaymentToTarget = (loanBudget: Budget) => {
       const remPrin = Number(loanBudget.actualUsedAmount ?? loanBudget.creditLimit ?? 0);
@@ -578,10 +639,7 @@ export default function App() {
         if (isLiquid(src)) {
           applyLiquidDelta(src, -amt);
         } else if (isCreditCard(src)) {
-          if (!isTransactionPreCardAnchor(tx, src)) {
-            src.actualUsedAmount = Math.max(0, Number(((src.actualUsedAmount || 0) + amt).toFixed(2)));
-            touchedIds.add(src.id);
-          }
+          applyCreditCardTxDelta(src);
         } else if (isLoan(src)) {
           src.actualUsedAmount = Math.max(0, Number(((src.actualUsedAmount || 0) + amt).toFixed(2)));
           touchedIds.add(src.id);
@@ -591,10 +649,7 @@ export default function App() {
         if (isLiquid(dst)) {
           applyLiquidDelta(dst, amt);
         } else if (isCreditCard(dst)) {
-          if (!isTransactionPreCardAnchor(tx, dst)) {
-            dst.actualUsedAmount = Math.max(0, Number(((dst.actualUsedAmount || 0) - amt).toFixed(2)));
-            touchedIds.add(dst.id);
-          }
+          applyCreditCardTxDelta(dst);
         } else if (isLoan(dst)) {
           applyLoanPaymentToTarget(dst);
         }
@@ -615,11 +670,7 @@ export default function App() {
       const delta = tx.type === 'income' ? amt : -amt;
       applyLiquidDelta(b, delta);
     } else if (isCreditCard(b)) {
-      if (!isTransactionPreCardAnchor(tx, b)) {
-        const delta = tx.isLoanPayment || tx.type === 'income' ? -amt : amt;
-        b.actualUsedAmount = Math.max(0, Number(((b.actualUsedAmount || 0) + delta).toFixed(2)));
-        touchedIds.add(b.id);
-      }
+      applyCreditCardTxDelta(b);
     } else if (isLoan(b)) {
       if (tx.isLoanPayment || tx.type === 'income') {
         applyLoanPaymentToTarget(b);
@@ -634,7 +685,8 @@ export default function App() {
 
   const revertSingleTxInMemory = (
     tx: Transaction,
-    budgetList: Budget[]
+    budgetList: Budget[],
+    currentLedgerTxs?: Transaction[]
   ): { nextBudgets: Budget[]; touchedIds: string[] } => {
     if (tx.emailOutcome === 'declined') {
       return { nextBudgets: budgetList, touchedIds: [] };
@@ -644,10 +696,28 @@ export default function App() {
 
     const working = budgetList.map(b => ({ ...b }));
     const touchedIds = new Set<string>();
+    const ledgerBefore = currentLedgerTxs ?? transactionsRef.current;
+    const ledgerAfter = ledgerBefore.filter(t => t.id !== tx.id);
 
     const isLiquid = (b?: Budget) => b?.accountType === 'bank_account' || b?.accountType === 'debit_account';
     const isCreditCard = (b?: Budget) => b?.accountType === 'credit_card';
     const isLoan = (b?: Budget) => b?.accountType === 'loan';
+
+    const revertCreditCardTxDelta = (card: Budget) => {
+      if (isTransactionPreCardAnchor(tx, card)) return;
+      const baseSum = calculateCreditCardCycleSummary(card, null, ledgerBefore);
+      const cardWithOpening: Budget =
+        baseSum.openingDebt > 0 && (Number(card.openingBalance) || 0) <= 0
+          ? { ...card, openingBalance: baseSum.openingDebt }
+          : card;
+      const beforeDebt = calculateCreditCardCycleSummary(cardWithOpening, null, ledgerBefore).allTimeLedgerNetDebt;
+      const afterDebt = calculateCreditCardCycleSummary(cardWithOpening, null, ledgerAfter).allTimeLedgerNetDebt;
+      const delta = Number((afterDebt - beforeDebt).toFixed(2));
+      if (Math.abs(delta) > 0.001) {
+        card.actualUsedAmount = Math.max(0, Number(((card.actualUsedAmount || 0) + delta).toFixed(2)));
+        touchedIds.add(card.id);
+      }
+    };
 
     const revertLiquidDelta = (acc: Budget, originalDelta: number) => {
       if (shouldRouteTransactionToOpeningBalance(tx, acc)) {
@@ -678,10 +748,7 @@ export default function App() {
         if (isLiquid(src)) {
           revertLiquidDelta(src, -amt);
         } else if (isCreditCard(src)) {
-          if (!isTransactionPreCardAnchor(tx, src)) {
-            src.actualUsedAmount = Math.max(0, Number(((src.actualUsedAmount || 0) - amt).toFixed(2)));
-            touchedIds.add(src.id);
-          }
+          revertCreditCardTxDelta(src);
         } else if (isLoan(src)) {
           src.actualUsedAmount = Math.max(0, Number(((src.actualUsedAmount || 0) - amt).toFixed(2)));
           touchedIds.add(src.id);
@@ -691,10 +758,7 @@ export default function App() {
         if (isLiquid(dst)) {
           revertLiquidDelta(dst, amt);
         } else if (isCreditCard(dst)) {
-          if (!isTransactionPreCardAnchor(tx, dst)) {
-            dst.actualUsedAmount = Math.max(0, Number(((dst.actualUsedAmount || 0) + amt).toFixed(2)));
-            touchedIds.add(dst.id);
-          }
+          revertCreditCardTxDelta(dst);
         } else if (isLoan(dst)) {
           revertLoanPaymentOnTarget(dst);
         }
@@ -715,11 +779,7 @@ export default function App() {
       const originalDelta = tx.type === 'income' ? amt : -amt;
       revertLiquidDelta(b, originalDelta);
     } else if (isCreditCard(b)) {
-      if (!isTransactionPreCardAnchor(tx, b)) {
-        const delta = tx.isLoanPayment || tx.type === 'income' ? amt : -amt;
-        b.actualUsedAmount = Math.max(0, Number(((b.actualUsedAmount || 0) + delta).toFixed(2)));
-        touchedIds.add(b.id);
-      }
+      revertCreditCardTxDelta(b);
     } else if (isLoan(b)) {
       if (tx.isLoanPayment || tx.type === 'income') {
         revertLoanPaymentOnTarget(b);
@@ -927,10 +987,15 @@ export default function App() {
   }) => {
     if (!firebaseUser || !fromBudgetId || !toBudgetId || fromBudgetId === toBudgetId) return;
 
-    const step1 = revertSingleTxInMemory(primaryTx, budgets);
+    const initialLedger = transactionsRef.current;
+    const step1 = revertSingleTxInMemory(primaryTx, budgets, initialLedger);
+    const ledgerAfter1 = initialLedger.filter(t => t.id !== primaryTx.id);
     const step2 = partnerTx
-      ? revertSingleTxInMemory(partnerTx, step1.nextBudgets)
+      ? revertSingleTxInMemory(partnerTx, step1.nextBudgets, ledgerAfter1)
       : { nextBudgets: step1.nextBudgets, touchedIds: [] as string[] };
+    const ledgerAfter2 = partnerTx
+      ? ledgerAfter1.filter(t => t.id !== partnerTx.id)
+      : ledgerAfter1;
 
     const toAcc = step2.nextBudgets.find(b => b.id === toBudgetId);
     const toIsDebt = toAcc?.accountType === 'credit_card' || toAcc?.accountType === 'loan';
@@ -971,7 +1036,7 @@ export default function App() {
         : {})
     });
 
-    const applied = applySingleTxInMemory(mergedTx, step2.nextBudgets);
+    const applied = applySingleTxInMemory(mergedTx, step2.nextBudgets, ledgerAfter2);
 
     try {
       await setDoc(doc(db, 'transactions', mergedTx.id), stripUndefined(applied.enrichedTx));
@@ -1028,8 +1093,13 @@ export default function App() {
       const latestPartner = workingTxMap.get(pair.partnerTx.id);
       if (!latestPrimary || !latestPartner || latestPrimary.id === latestPartner.id) continue;
 
-      const step1 = revertSingleTxInMemory(latestPrimary, workingBudgets);
-      const step2 = revertSingleTxInMemory(latestPartner, step1.nextBudgets);
+      const ledgerBefore1 = Array.from(workingTxMap.values());
+      const step1 = revertSingleTxInMemory(latestPrimary, workingBudgets, ledgerBefore1);
+      workingTxMap.delete(latestPrimary.id);
+      const ledgerBefore2 = Array.from(workingTxMap.values());
+      const step2 = revertSingleTxInMemory(latestPartner, step1.nextBudgets, ledgerBefore2);
+      workingTxMap.delete(latestPartner.id);
+      const ledgerBeforeApply = Array.from(workingTxMap.values());
 
       const toAcc = step2.nextBudgets.find(b => b.id === pair.toBudgetId);
       const toIsDebt = toAcc?.accountType === 'credit_card' || toAcc?.accountType === 'loan';
@@ -1070,14 +1140,13 @@ export default function App() {
           : {})
       });
 
-      const applied = applySingleTxInMemory(mergedTx, step2.nextBudgets);
+      const applied = applySingleTxInMemory(mergedTx, step2.nextBudgets, ledgerBeforeApply);
       workingBudgets = applied.nextBudgets;
       step1.touchedIds.forEach(id => allTouchedBudgets.add(id));
       step2.touchedIds.forEach(id => allTouchedBudgets.add(id));
       applied.touchedIds.forEach(id => allTouchedBudgets.add(id));
 
       workingTxMap.set(mergedTx.id, applied.enrichedTx);
-      workingTxMap.delete(latestPartner.id);
       txsToUpsert.push(applied.enrichedTx);
       txIdsToDelete.push(latestPartner.id);
     }
@@ -1131,6 +1200,7 @@ export default function App() {
     }
 
     let workingBudgets = await ensureBudgetsForCategories(categoryTotals, budgets);
+    let workingTxs = [...transactionsRef.current];
     const allTouchedIds = new Set<string>();
     const updatedTxsMap = new Map<string, Transaction>();
     const consumedPendingIds = new Set<string>();
@@ -1167,9 +1237,11 @@ export default function App() {
           ...(r.category ? { category: r.category.slice(0, 50) } : {}),
           ...(r.statementCycle ? { statementCycle: r.statementCycle.slice(0, 20) } : {})
         });
-        const reverted = revertSingleTxInMemory(matchedPending, workingBudgets);
-        const applied = applySingleTxInMemory(updatedPending, reverted.nextBudgets);
+        const reverted = revertSingleTxInMemory(matchedPending, workingBudgets, workingTxs);
+        const txsWithoutPending = workingTxs.filter(t => t.id !== matchedPending.id);
+        const applied = applySingleTxInMemory(updatedPending, reverted.nextBudgets, txsWithoutPending);
         workingBudgets = applied.nextBudgets;
+        workingTxs = [applied.enrichedTx, ...txsWithoutPending];
         reverted.touchedIds.forEach(tid => allTouchedIds.add(tid));
         applied.touchedIds.forEach(tid => allTouchedIds.add(tid));
 
@@ -1200,8 +1272,9 @@ export default function App() {
           ...(r.statementCycle ? { statementCycle: r.statementCycle.slice(0, 20) } : {})
         });
 
-        const { enrichedTx, nextBudgets, touchedIds } = applySingleTxInMemory(newTx, workingBudgets);
+        const { enrichedTx, nextBudgets, touchedIds } = applySingleTxInMemory(newTx, workingBudgets, workingTxs);
         workingBudgets = nextBudgets;
+        workingTxs = [enrichedTx, ...workingTxs];
         touchedIds.forEach(tid => allTouchedIds.add(tid));
 
         const cleanCreated = stripUndefined(enrichedTx);
@@ -1722,252 +1795,70 @@ export default function App() {
     setIsAddTxOpen(true);
   };
 
-  const handleRecalculateLiquidBalance = async (budgetId: string) => {
-    const target = budgetsRef.current.find(b => b.id === budgetId);
-    if (!target || (target.accountType !== 'bank_account' && target.accountType !== 'debit_account')) return;
-
-    const liqSum = calculateLiquidAccountLedgerSummary(target, transactionsRef.current);
-    const computedBalance = liqSum.expectedBalance;
-    try {
-      await updateDoc(doc(db, 'budgets', target.id), { accountBalance: computedBalance });
-      setBudgets(prev => prev.map(b => (b.id === target.id ? { ...b, accountBalance: computedBalance } : b)));
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `budgets/${target.id}`);
-    }
-  };
-
-  const handleRecalculateAccountBalance = async (budgetId: string) => {
-    const target = budgetsRef.current.find(b => b.id === budgetId);
-    if (!target) return;
-    if (target.accountType === 'bank_account' || target.accountType === 'debit_account') {
-      await handleRecalculateLiquidBalance(budgetId);
-      return;
-    }
-    if (target.accountType === 'credit_card') {
-      const ccSum = calculateCreditCardCycleSummary(target, null, transactionsRef.current);
-      const computedUsed = ccSum.allTimeLedgerNetDebt;
-      try {
-        await updateDoc(doc(db, 'budgets', target.id), { actualUsedAmount: computedUsed });
-        setBudgets(prev => prev.map(b => (b.id === target.id ? { ...b, actualUsedAmount: computedUsed } : b)));
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `budgets/${target.id}`);
-      }
-    }
-  };
-
-  const handleLockOpeningBalanceFromDrift = async (budgetId: string) => {
-    const target = budgetsRef.current.find(b => b.id === budgetId);
-    if (!target) return;
-    if (target.accountType === 'bank_account' || target.accountType === 'debit_account') {
-      const liqSum = calculateLiquidAccountLedgerSummary(target, transactionsRef.current);
-      const nextOpening = Number(((Number(target.accountBalance) || 0) - liqSum.allTimeLedgerNet).toFixed(2));
-      const nextAnchor = target.balanceAnchorDate || getTodayIsoLocal();
-      try {
-        await updateDoc(doc(db, 'budgets', target.id), {
-          openingBalance: nextOpening,
-          balanceAnchorDate: nextAnchor
-        });
-        setBudgets(prev =>
-          prev.map(b =>
-            b.id === target.id
-              ? { ...b, openingBalance: nextOpening, balanceAnchorDate: nextAnchor }
-              : b
-          )
-        );
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `budgets/${target.id}`);
-      }
-      return;
-    }
-    if (target.accountType === 'credit_card') {
-      const ccSum = calculateCreditCardCycleSummary(target, null, transactionsRef.current);
-      const nextOpening = Math.max(
-        0,
-        Number(((Number(target.actualUsedAmount) || 0) - ccSum.trackedLedgerDiff).toFixed(2))
-      );
-      try {
-        await updateDoc(doc(db, 'budgets', target.id), { openingBalance: nextOpening });
-        setBudgets(prev => prev.map(b => (b.id === target.id ? { ...b, openingBalance: nextOpening } : b)));
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `budgets/${target.id}`);
-      }
-    }
-  };
-
-  const handleSetCardTrackingStartCycle = async (budgetId: string, startCycle: string | null) => {
-    const target = budgetsRef.current.find(b => b.id === budgetId);
-    if (!target || target.accountType !== 'credit_card') return;
-
-    const cleanStart =
-      startCycle && /^\d{4}-\d{2}$/.test(startCycle.trim()) ? startCycle.trim().slice(0, 20) : undefined;
-    const tempCard = { ...target, trackingStartCycle: cleanStart };
-    const ccSum = calculateCreditCardCycleSummary(tempCard, null, transactionsRef.current);
-    const usedBal = Math.max(0, Number((Number(target.actualUsedAmount) || 0).toFixed(2)));
-    const trackedDiff = ccSum.trackedLedgerDiff;
-    const impliedOpening = Number((usedBal - trackedDiff).toFixed(2));
-    const paymentsSettlingPre = ccSum.paymentsSettlingPreStartInTrackedWindow;
-
-    let nextOpening = Number(target.openingBalance) || 0;
-    let nextUsed = usedBal;
-
-    if (cleanStart) {
-      if (usedBal > 0 && impliedOpening >= 0.01) {
-        nextOpening = impliedOpening;
-        nextUsed = usedBal;
-      } else if (paymentsSettlingPre > 0) {
-        nextOpening = paymentsSettlingPre;
-        nextUsed = Math.max(0, Number((nextOpening + trackedDiff).toFixed(2)));
-      } else {
-        nextOpening = Math.max(0, impliedOpening);
-        nextUsed = usedBal;
-      }
-    }
-
-    try {
-      await updateDoc(doc(db, 'budgets', target.id), {
-        trackingStartCycle: cleanStart ?? deleteField(),
-        openingBalance: nextOpening,
-        actualUsedAmount: nextUsed
-      });
-      setBudgets(prev =>
-        prev.map(b => {
-          if (b.id !== target.id) return b;
-          const updated: Budget = {
-            ...b,
-            openingBalance: nextOpening,
-            actualUsedAmount: nextUsed
-          };
-          if (cleanStart) {
-            updated.trackingStartCycle = cleanStart;
-          } else {
-            delete updated.trackingStartCycle;
-          }
-          return updated;
-        })
-      );
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `budgets/${target.id}`);
-    }
-  };
-
-  const handleReconcileAccountRealBalance = async (
+  const handleRecordCardOverdraftCharge = async (
     budgetId: string,
-    params: {
-      newBalance?: number;
-      newOpeningBalance?: number;
-      anchorDate?: string;
-      mode: 'adjust_opening_from_balance' | 'apply_opening_and_recalc_balance' | 'set_direct_card_numbers';
-    }
+    amount: number,
+    cycleKey?: string,
+    clearOpeningBalance?: boolean
   ) => {
+    if (!firebaseUser) return;
     const target = budgetsRef.current.find(b => b.id === budgetId);
-    if (!target) return;
+    const cleanAmount = Math.max(0, Number((Number(amount) || 0).toFixed(2)));
+    if (!target || target.accountType !== 'credit_card' || cleanAmount <= 0) return;
 
-    if (target.accountType === 'bank_account' || target.accountType === 'debit_account') {
-      const liqSum = calculateLiquidAccountLedgerSummary(target, transactionsRef.current);
-      let nextBal = Number(target.accountBalance) || 0;
-      let nextOpening = Number(target.openingBalance) || 0;
-      const cleanParamAnchor =
-        params.anchorDate && /^\d{4}-\d{2}-\d{2}$/.test(params.anchorDate.trim().slice(0, 10))
-          ? params.anchorDate.trim().slice(0, 10)
-          : '';
-      const nextAnchor =
-        params.mode === 'adjust_opening_from_balance'
-          ? cleanParamAnchor || getTodayIsoLocal()
-          : cleanParamAnchor || target.balanceAnchorDate || getTodayIsoLocal();
+    const cutoffDay = parseDayOfMonth(target.cutoffDate);
+    const dueDay = parseDayOfMonth(target.dueDate);
+    const resolvedCycleKey =
+      cycleKey && /^\d{4}-\d{2}$/.test(cycleKey)
+        ? cycleKey
+        : cutoffDay
+        ? getActiveCreditCardCycleKey(cutoffDay)
+        : getTodayIsoLocal().slice(0, 7);
 
-      if (params.mode === 'adjust_opening_from_balance' && params.newBalance !== undefined && !isNaN(params.newBalance)) {
-        nextBal = Number(params.newBalance.toFixed(2));
-        nextOpening = Number((nextBal - liqSum.allTimeLedgerNet).toFixed(2));
-      } else if (
-        params.mode === 'apply_opening_and_recalc_balance' &&
-        params.newOpeningBalance !== undefined &&
-        !isNaN(params.newOpeningBalance)
-      ) {
-        nextOpening = Number(params.newOpeningBalance.toFixed(2));
-        nextBal = Number((nextOpening + liqSum.allTimeLedgerNet).toFixed(2));
-      } else {
-        return;
+    let txDate = getTodayIsoLocal();
+    if (cutoffDay) {
+      const ci = getCreditCardCycleForMonth(cutoffDay, dueDay, resolvedCycleKey);
+      if (txDate < ci.startDate || txDate > ci.cutoffDate) {
+        txDate = ci.cutoffDate;
       }
+    }
+    if (target.balanceAnchorDate && txDate < target.balanceAnchorDate) {
+      txDate = target.balanceAnchorDate;
+    }
 
-      try {
-        await updateDoc(doc(db, 'budgets', target.id), {
-          accountBalance: nextBal,
-          openingBalance: nextOpening,
-          balanceAnchorDate: nextAnchor
-        });
-        setBudgets(prev =>
-          prev.map(b =>
-            b.id === target.id
-              ? { ...b, accountBalance: nextBal, openingBalance: nextOpening, balanceAnchorDate: nextAnchor }
-              : b
-          )
-        );
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `budgets/${target.id}`);
-      }
+    const id = `tx_od_${Date.now()}`;
+    const newTx: Transaction = stripUndefined({
+      id,
+      userId: firebaseUser.uid,
+      title: 'Cargo por Sobregiro / Overdraft',
+      amount: cleanAmount,
+      type: 'expense',
+      category: 'Bank Fees',
+      date: txDate.slice(0, 20),
+      notes: 'Cargo por sobregiro ya reflejado en el balance usado de la tarjeta.',
+      budgetId: target.id.slice(0, 50),
+      statementCycle: resolvedCycleKey.slice(0, 20),
+      status: 'cleared' as const
+    });
+
+    try {
+      await setDoc(doc(db, 'transactions', id), newTx);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `transactions/${id}`);
       return;
     }
 
-    if (target.accountType === 'credit_card') {
-      const nextAnchor =
-        params.anchorDate !== undefined
-          ? params.anchorDate && /^\d{4}-\d{2}-\d{2}$/.test(params.anchorDate.trim().slice(0, 10))
-            ? params.anchorDate.trim().slice(0, 10)
-            : undefined
-          : target.balanceAnchorDate;
-
-      const ccSum = calculateCreditCardCycleSummary(
-        { ...target, balanceAnchorDate: nextAnchor },
-        null,
-        transactionsRef.current
-      );
-      const ledgerNetDiff = ccSum.trackedLedgerDiff;
-      let nextUsed = Number(target.actualUsedAmount) || 0;
-      let nextOpening = Number(target.openingBalance) || 0;
-
-      if (params.mode === 'set_direct_card_numbers') {
-        if (params.newBalance !== undefined && !isNaN(params.newBalance)) {
-          nextUsed = Math.max(0, Number(params.newBalance.toFixed(2)));
-        }
-        if (params.newOpeningBalance !== undefined && !isNaN(params.newOpeningBalance)) {
-          nextOpening = Math.max(0, Number(params.newOpeningBalance.toFixed(2)));
-        }
-      } else if (params.mode === 'adjust_opening_from_balance' && params.newBalance !== undefined && !isNaN(params.newBalance)) {
-        nextUsed = Math.max(0, Number(params.newBalance.toFixed(2)));
-        nextOpening = Math.max(0, Number((nextUsed - ledgerNetDiff).toFixed(2)));
-      } else if (
-        params.mode === 'apply_opening_and_recalc_balance' &&
-        params.newOpeningBalance !== undefined &&
-        !isNaN(params.newOpeningBalance)
-      ) {
-        nextOpening = Math.max(0, Number(params.newOpeningBalance.toFixed(2)));
-        nextUsed = Math.max(0, Number((nextOpening + ledgerNetDiff).toFixed(2)));
-      } else {
-        return;
-      }
-
+    if (clearOpeningBalance) {
       try {
-        await updateDoc(doc(db, 'budgets', target.id), {
-          actualUsedAmount: nextUsed,
-          openingBalance: nextOpening,
-          balanceAnchorDate: nextAnchor ?? deleteField()
-        });
-        setBudgets(prev =>
-          prev.map(b => {
-            if (b.id !== target.id) return b;
-            const updated: Budget = { ...b, actualUsedAmount: nextUsed, openingBalance: nextOpening };
-            if (nextAnchor) {
-              updated.balanceAnchorDate = nextAnchor;
-            } else {
-              delete updated.balanceAnchorDate;
-            }
-            return updated;
-          })
-        );
+        await updateDoc(doc(db, 'budgets', target.id), { openingBalance: 0 });
+        setBudgets(prev => prev.map(b => (b.id === target.id ? { ...b, openingBalance: 0 } : b)));
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `budgets/${target.id}`);
       }
     }
+
+    // Do NOT add cleanAmount to actualUsedAmount because the overdraft charge is already counted in usedBalance.
+    setTransactions(prev => [newTx, ...prev].sort((a, b) => (b.date || '').localeCompare(a.date || '')));
   };
 
   const handleDeleteBudget = async (id: string) => {
@@ -2565,12 +2456,8 @@ export default function App() {
               onGenerateLoanQuotas={handleGenerateLoanQuotas}
               onReorderBudget={handleReorderBudget}
               onReorderBudgetToIndex={handleMoveBudgetToIndex}
-              onRecalculateLiquidBalance={handleRecalculateLiquidBalance}
-              onRecalculateAccountBalance={handleRecalculateAccountBalance}
-              onLockOpeningBalance={handleLockOpeningBalanceFromDrift}
-              onReconcileRealBalance={handleReconcileAccountRealBalance}
-              onSetCardTrackingStartCycle={handleSetCardTrackingStartCycle}
               onUpdateCardInstallments={handleUpdateCardInstallments}
+              onRecordCardOverdraftCharge={handleRecordCardOverdraftCharge}
             />
           )}
 
@@ -2715,8 +2602,9 @@ export default function App() {
                 { [updatedTx.category]: updatedTx.type === 'expense' ? updatedTx.amount : 0 },
                 budgets
               );
-          const reverted = revertSingleTxInMemory(editingTx, latestBudgets);
-          const applied = applySingleTxInMemory(updatedTx, reverted.nextBudgets);
+          const reverted = revertSingleTxInMemory(editingTx, latestBudgets, transactionsRef.current);
+          const txsWithoutEditing = transactionsRef.current.filter(t => t.id !== editingTx.id);
+          const applied = applySingleTxInMemory(updatedTx, reverted.nextBudgets, txsWithoutEditing);
           const allTouched = Array.from(new Set([...reverted.touchedIds, ...applied.touchedIds]));
           try {
             await setDoc(doc(db, 'transactions', txId), stripUndefined(applied.enrichedTx));

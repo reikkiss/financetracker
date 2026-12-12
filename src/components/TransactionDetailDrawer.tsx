@@ -14,7 +14,8 @@ import { Budget } from './BudgetsPage';
 import {
   parseDayOfMonth,
   getCreditCardCycleForMonth,
-  getTransactionCreditCardCycleKey,
+  getCreditCardTransactionDisplayCycleKey,
+  isCreditCardPaymentTx,
   formatShortIsoDate,
   getCleanTransactionDisplay,
   isDebtPaymentTransfer,
@@ -62,7 +63,8 @@ export default function TransactionDetailDrawer({
       : null;
   const cardCutoffDay = cardBudget ? parseDayOfMonth(cardBudget.cutoffDate) : null;
   const cardDueDay = cardBudget ? parseDayOfMonth(cardBudget.dueDate) : null;
-  const cardCycleKey = cardBudget ? getTransactionCreditCardCycleKey(tx.date, cardCutoffDay, tx.statementCycle) : null;
+  const isCardPay = Boolean(cardBudget && isCreditCardPaymentTx(tx, cardBudget));
+  const cardCycleKey = cardBudget ? getCreditCardTransactionDisplayCycleKey(tx, cardBudget, cardCutoffDay) : null;
   const cardCycleInfo =
     cardCutoffDay && cardCycleKey ? getCreditCardCycleForMonth(cardCutoffDay, cardDueDay, cardCycleKey) : null;
   const isPending = tx.status === 'pending';
@@ -171,7 +173,7 @@ export default function TransactionDetailDrawer({
                 <div className="h-[0.5px] bg-black/[0.06] dark:bg-white/10" />
                 <div className="flex items-start justify-between text-xs gap-2">
                   <span className="text-[#86868B] flex items-center gap-1.5 shrink-0">
-                    <Calendar className="w-3.5 h-3.5 text-[#FF9F0A]" /> Statement Cycle
+                    <Calendar className="w-3.5 h-3.5 text-[#FF9F0A]" /> {isCardPay ? 'Aplica al Ciclo' : 'Statement Cycle'}
                   </span>
                   <div className="text-right tabular-nums">
                     <span className="font-semibold text-[#1D1D1F] dark:text-white block">

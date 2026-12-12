@@ -1,6 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { X, ArrowRightLeft } from 'lucide-react';
 import { Budget } from './BudgetsPage';
+import {
+  parseDayOfMonth,
+  getCreditCardPaymentAppliedCycleKey,
+  getCreditCardCycleForMonth
+} from '../utils/financeMath';
 
 interface TransferModalProps {
   isOpen: boolean;
@@ -115,6 +120,16 @@ export default function TransferModal({
   const toIsDebt = toAcc?.accountType === 'credit_card' || toAcc?.accountType === 'loan';
   const fromIsLiquid = fromAcc?.accountType === 'bank_account' || fromAcc?.accountType === 'debit_account';
   const toIsLiquid = toAcc?.accountType === 'bank_account' || toAcc?.accountType === 'debit_account';
+  const toCardCutoffDay = toAcc?.accountType === 'credit_card' ? parseDayOfMonth(toAcc.cutoffDate) : null;
+  const toCardDueDay = toAcc?.accountType === 'credit_card' ? parseDayOfMonth(toAcc.dueDate) : null;
+  const appliedCardCycleKey =
+    toAcc?.accountType === 'credit_card' && toCardCutoffDay
+      ? getCreditCardPaymentAppliedCycleKey(date || new Date().toISOString().split('T')[0], toCardCutoffDay)
+      : null;
+  const appliedCardCycleInfo =
+    toCardCutoffDay && appliedCardCycleKey
+      ? getCreditCardCycleForMonth(toCardCutoffDay, toCardDueDay, appliedCardCycleKey)
+      : null;
 
   return (
     <div className="fixed inset-0 bg-black/40 dark:bg-black/75 backdrop-blur-md flex items-center justify-center z-50 p-4">
@@ -278,6 +293,11 @@ export default function TransferModal({
               )}
               {toIsDebt && (
                 <div>• {toAcc.name}: debt/used balance reduced by {currencySymbol}{amt.toLocaleString('en-US', { minimumFractionDigits: 2 })}</div>
+              )}
+              {appliedCardCycleInfo && (
+                <div className="text-[10px] text-[#0071E3] dark:text-[#5AC8FA] pt-0.5 font-medium">
+                  • Se aplicará al ciclo anterior: <strong>{appliedCardCycleInfo.label}</strong> ({appliedCardCycleInfo.periodLabel}) sin descontar los cargos del ciclo actual.
+                </div>
               )}
               {toIsDebt ? (
                 <div className="text-[10px] text-[#248A3D] dark:text-[#34C759] pt-0.5 font-medium">

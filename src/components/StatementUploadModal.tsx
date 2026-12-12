@@ -22,6 +22,8 @@ import {
   getCreditCardCycleForMonth,
   getRecentCreditCardCycles,
   getTransactionCreditCardCycleKey,
+  isCreditCardRefundOrCashbackTx,
+  isCreditCardBillPaymentLabel,
   formatShortIsoDate,
   shiftMonthKey
 } from '../utils/financeMath';
@@ -757,18 +759,17 @@ export default function StatementUploadModal({
 
       const normalizedRows = selectedDrafts.map(row => {
         const baseBudgetId = row.budgetId || defaultBudgetId;
-        const rowLabel = `${row.title || ''} ${row.category || ''}`;
-        const isRefundOrCashback =
-          /\b(?:cashback|reembolso|devoluci[oó]n|refund|nota\s+de\s+cr[eé]dito|revers[aeo]|credit\s+memo|bonificaci[oó]n)\b/i.test(
-            rowLabel
-          );
-        const looksLikeBillPayment =
-          !isRefundOrCashback && /\b(?:payment|pago|abono|transfer|debt)\b/i.test(rowLabel);
+        const isRefundOrCashback = isCreditCardRefundOrCashbackTx({
+          title: row.title,
+          category: row.category
+        });
         const isCardPaymentRow = Boolean(
           isCreditCardTarget &&
+            !isRefundOrCashback &&
             (row.isLoanPayment ||
               (row.isTransfer && row.transferToBudgetId === baseBudgetId) ||
-              (row.type === 'income' && looksLikeBillPayment))
+              (row.type === 'income' &&
+                isCreditCardBillPaymentLabel({ title: row.title, category: row.category })))
         );
         const rowCycle = cycleToAttach
           ? isCardPaymentRow

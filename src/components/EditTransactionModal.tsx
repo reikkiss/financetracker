@@ -7,6 +7,7 @@ import {
   getCreditCardCycleForMonth,
   getTransactionCreditCardCycleKey,
   getRecentCreditCardCycles,
+  isCreditCardPaymentTx,
   shiftMonthKey
 } from '../utils/financeMath';
 
@@ -120,9 +121,20 @@ export default function EditTransactionModal({
   const cardDueDay = cardBudget ? parseDayOfMonth(cardBudget.dueDate) : null;
   const autoCycleKey = cardCutoffDay ? getTransactionCreditCardCycleKey(date, cardCutoffDay) : null;
   const isCardPaymentAuto = Boolean(
-    isLoanPayment ||
-      type === 'income' ||
-      (isTransfer && transferTargetBudget?.accountType === 'credit_card')
+    cardBudget &&
+      isCreditCardPaymentTx(
+        {
+          title,
+          category,
+          type,
+          budgetId,
+          transferToBudgetId,
+          isTransfer,
+          isLoanPayment,
+          emailOutcome: tx?.emailOutcome
+        },
+        cardBudget
+      )
   );
   const effectiveAutoCycleKey =
     autoCycleKey && isCardPaymentAuto ? shiftMonthKey(autoCycleKey, -1) : autoCycleKey;

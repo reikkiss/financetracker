@@ -452,18 +452,9 @@ export default function AddBudgetModal({
                         />
                       </div>
                       <div>
-                        <div className="flex items-center justify-between gap-1 mb-1">
-                          <label className="text-[11px] text-[#86868B]">
-                            Fecha de este balance (opcional)
-                          </label>
-                          <button
-                            type="button"
-                            onClick={() => setInitialCardDebtDate(getTodayIsoLocal())}
-                            className="text-[10px] font-semibold text-[#0071E3] hover:underline"
-                          >
-                            Hoy
-                          </button>
-                        </div>
+                        <label className="text-[11px] text-[#86868B] block mb-1">
+                          Fecha del ajuste inicial (opcional)
+                        </label>
                         <input
                           type="date"
                           value={initialCardDebtDate}
