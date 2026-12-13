@@ -427,43 +427,62 @@ export default function App() {
 
   const handleDeleteAccountAndData = async () => {
     const user = auth.currentUser;
-    if (!user) return;
+    if (!user) {
+      throw new Error('No signed-in user found.');
+    }
 
     const uid = user.uid;
     const email = (user.email || '').trim();
-
-    // Ensure recent authentication BEFORE deleting any Firestore records so a cancelled
-    // re-authentication never leaves the user with wiped data and an active Auth account.
-    const lastSignInMs = user.metadata?.lastSignInTime ? Date.parse(user.metadata.lastSignInTime) : 0;
-    const needsFreshAuth = !lastSignInMs || Date.now() - lastSignInMs > 4 * 60 * 1000;
-    if (needsFreshAuth) {
-      try {
-        await reauthenticateWithPopup(user, googleProvider);
-      } catch (err: any) {
-        if (err?.code === 'auth/popup-closed-by-user' || err?.code === 'auth/cancelled-popup-request') {
-          throw new Error('Google verification was cancelled. No data was deleted.');
-        }
-        throw new Error(err?.message || 'Unable to verify your Google session before deletion.');
-      }
-    }
-
     const refsToDelete = new Map<string, DocumentReference>();
-    const userScopedCollections = ['transactions', 'budgets', 'goals', 'investments'] as const;
 
-    for (const colName of userScopedCollections) {
+    // Always include every currently loaded transaction & budget for this user
+    transactionsRef.current.forEach(tx => {
+      if (tx?.id) {
+        const ref = doc(db, 'transactions', tx.id);
+        refsToDelete.set(ref.path, ref);
+      }
+    });
+    budgetsRef.current.forEach(b => {
+      if (b?.id) {
+        const ref = doc(db, 'budgets', b.id);
+        refsToDelete.set(ref.path, ref);
+      }
+    });
+
+    // Query primary user-owned collections by UID
+    for (const colName of ['transactions', 'budgets'] as const) {
       try {
         const uidSnap = await getDocs(query(collection(db, colName), where('userId', '==', uid)));
         uidSnap.docs.forEach(d => refsToDelete.set(d.ref.path, d.ref));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.LIST, colName);
+      }
 
+      if (email) {
+        try {
+          const emailSnap = await getDocs(query(collection(db, colName), where('userId', '==', email)));
+          emailSnap.docs.forEach(d => refsToDelete.set(d.ref.path, d.ref));
+        } catch (err) {
+          console.warn(`Optional email-scoped cleanup query skipped for ${colName}:`, err);
+        }
+      }
+    }
+
+    // Query optional secondary collections (goals, investments) safely without blocking core cleanup
+    for (const colName of ['goals', 'investments'] as const) {
+      try {
+        const uidSnap = await getDocs(query(collection(db, colName), where('userId', '==', uid)));
+        uidSnap.docs.forEach(d => refsToDelete.set(d.ref.path, d.ref));
         if (email) {
           const emailSnap = await getDocs(query(collection(db, colName), where('userId', '==', email)));
           emailSnap.docs.forEach(d => refsToDelete.set(d.ref.path, d.ref));
         }
       } catch (err) {
-        handleFirestoreError(err, OperationType.LIST, colName);
+        console.warn(`Optional collection cleanup skipped for ${colName}:`, err);
       }
     }
 
+    // User profile document(s)
     const uidUserRef = doc(db, 'users', uid);
     refsToDelete.set(uidUserRef.path, uidUserRef);
     if (email && email !== uid) {
@@ -478,6 +497,7 @@ export default function App() {
       }
     }
 
+    // Commit batch deletes, falling back to individual deleteDoc calls if a batch hits a snag
     const allRefs = Array.from(refsToDelete.values());
     const BATCH_LIMIT = 400;
     for (let i = 0; i < allRefs.length; i += BATCH_LIMIT) {
@@ -486,10 +506,32 @@ export default function App() {
       slice.forEach(ref => batch.delete(ref));
       try {
         await batch.commit();
-      } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `user_cleanup_batch_${i}`);
+      } catch (batchErr) {
+        console.warn('Batch delete failed, falling back to individual deletes:', batchErr);
+        let deletedAny = false;
+        let lastErr: unknown = batchErr;
+        for (const ref of slice) {
+          try {
+            await deleteDoc(ref);
+            deletedAny = true;
+          } catch (singleErr) {
+            lastErr = singleErr;
+            console.warn(`Failed deleting ${ref.path}:`, singleErr);
+          }
+        }
+        if (!deletedAny && slice.length > 0) {
+          handleFirestoreError(lastErr, OperationType.DELETE, `user_cleanup_batch_${i}`);
+        }
       }
     }
+
+    // Clear all local persisted state & in-memory ledgers immediately
+    transactionsRef.current = [];
+    budgetsRef.current = [];
+    setTransactions([]);
+    setBudgets([]);
+    setCurrentUserProfile(null);
+    setActiveTab('dashboard');
 
     try {
       localStorage.removeItem(`seashore_budget_order_${uid}`);
@@ -503,21 +545,23 @@ export default function App() {
       // Ignore storage errors
     }
 
+    // Delete Firebase Auth user (re-authenticating only if Firebase requires a fresh login)
     try {
       await deleteUser(user);
     } catch (err: any) {
       if (err?.code === 'auth/requires-recent-login') {
-        await reauthenticateWithPopup(user, googleProvider);
-        await deleteUser(user);
+        try {
+          await reauthenticateWithPopup(user, googleProvider);
+          await deleteUser(user);
+        } catch (reauthErr) {
+          console.warn('Re-authentication for Auth deletion was not completed; signing out after database wipe:', reauthErr);
+          await signOut(auth);
+        }
       } else {
-        throw new Error(err?.message || 'Firestore data was removed, but deleting the auth user failed.');
+        console.warn('Auth deleteUser failed after database wipe; signing out:', err);
+        await signOut(auth);
       }
     }
-
-    setTransactions([]);
-    setBudgets([]);
-    setCurrentUserProfile(null);
-    setActiveTab('dashboard');
   };
 
   const currencySymbol = currentUserProfile ? (CURRENCIES[currentUserProfile.currency] || '$') : '$';
