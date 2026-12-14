@@ -268,7 +268,7 @@ export default function LinkTransferModal({
                   <option value="">-- Select Source --</option>
                   {budgets.map(b => (
                     <option key={b.id} value={b.id}>
-                      {b.name || b.category} {getAccountTypeLabel(b.accountType)}
+                      {b.name || b.category} {getAccountTypeLabel(b.accountType)}{b.sharedWithEmails && b.sharedWithEmails.length > 0 ? ' · Shared' : ''}
                     </option>
                   ))}
                 </select>
@@ -289,7 +289,7 @@ export default function LinkTransferModal({
                     .filter(b => b.id !== fromId)
                     .map(b => (
                       <option key={b.id} value={b.id}>
-                        {b.name || b.category} {getAccountTypeLabel(b.accountType)}
+                        {b.name || b.category} {getAccountTypeLabel(b.accountType)}{b.sharedWithEmails && b.sharedWithEmails.length > 0 ? ' · Shared' : ''}
                       </option>
                     ))}
                 </select>

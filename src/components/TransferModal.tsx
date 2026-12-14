@@ -169,7 +169,7 @@ export default function TransferModal({
             >
               {budgets.map(b => (
                 <option key={b.id} value={b.id} className="bg-white dark:bg-[#1C1C1E]">
-                  {b.name || b.category} {getAccountTypeLabel(b.accountType)}
+                  {b.name || b.category} {getAccountTypeLabel(b.accountType)}{b.sharedWithEmails && b.sharedWithEmails.length > 0 ? ' · Shared' : ''}
                 </option>
               ))}
             </select>
@@ -188,7 +188,7 @@ export default function TransferModal({
                 .filter(b => b.id !== fromId)
                 .map(b => (
                   <option key={b.id} value={b.id} className="bg-white dark:bg-[#1C1C1E]">
-                    {b.name || b.category} {getAccountTypeLabel(b.accountType)}
+                    {b.name || b.category} {getAccountTypeLabel(b.accountType)}{b.sharedWithEmails && b.sharedWithEmails.length > 0 ? ' · Shared' : ''}
                   </option>
                 ))}
             </select>

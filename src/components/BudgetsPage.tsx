@@ -21,7 +21,9 @@ import {
   ArrowUpDown,
   Check,
   AlertTriangle,
-  Layers
+  Layers,
+  Users,
+  LogOut
 } from 'lucide-react';
 import {
   LoanQuota,
@@ -42,7 +44,9 @@ import {
   evaluateCreditCardSoftCap,
   calculateCardInstallmentsSummary,
   calculateLiquidAccountLedgerSummary,
-  calculateCreditCardCycleSummary
+  calculateCreditCardCycleSummary,
+  isBudgetShared,
+  isBudgetOwnedByUser
 } from '../utils/financeMath';
 
 export type { LoanQuota, LoanCalcMethod, LoanRatePeriod, CardInstallment };
@@ -57,6 +61,9 @@ export interface BudgetItem {
 export interface Budget {
   id: string;
   userId: string;
+  ownerEmail?: string;
+  ownerName?: string;
+  sharedWithEmails?: string[];
   name: string;
   category: string;
   description?: string;
@@ -93,9 +100,12 @@ interface BudgetsPageProps {
   allTransactions?: any[];
   currencySymbol?: string;
   selectedMonth?: string;
+  currentUserUid?: string;
+  currentUserEmail?: string;
   onOpenAddBudget: () => void;
   onOpenEditBudget: (budget: Budget) => void;
   onDeleteBudget: (id: string) => void;
+  onLeaveSharedBudget?: (id: string) => Promise<void>;
   onToggleItemPaid: (budgetId: string, itemId: string) => void;
   onOpenRecordPayment?: (budget: Budget) => void;
   onOpenTransfer?: (fromBudget?: Budget) => void;
@@ -125,9 +135,12 @@ export default function BudgetsPage({
   allTransactions,
   currencySymbol = '$',
   selectedMonth,
+  currentUserUid,
+  currentUserEmail,
   onOpenAddBudget,
   onOpenEditBudget,
   onDeleteBudget,
+  onLeaveSharedBudget,
   onToggleItemPaid,
   onOpenRecordPayment,
   onOpenTransfer,
@@ -142,6 +155,7 @@ export default function BudgetsPage({
   onUpdateCardInstallments,
   onRecordCardOverdraftCharge
 }: BudgetsPageProps) {
+  const [confirmLeaveBudgetId, setConfirmLeaveBudgetId] = useState<string | null>(null);
   const [expandedLoans, setExpandedLoans] = useState<Record<string, boolean>>({});
   const [expandedCardCycles, setExpandedCardCycles] = useState<Record<string, boolean>>({});
   const [expandedLiquidLedgers, setExpandedLiquidLedgers] = useState<Record<string, boolean>>({});
@@ -830,7 +844,7 @@ export default function BudgetsPage({
                       )}
                     </div>
                     <div className="truncate">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-semibold text-[#1D1D1F] dark:text-white text-sm truncate">{budgetCatName}</span>
                         <span className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${
                           isCreditCard
@@ -853,6 +867,21 @@ export default function BudgetsPage({
                             ? 'Debit Account'
                             : 'Standard'}
                         </span>
+                        {isBudgetShared(b) && (
+                          <span
+                            className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full font-semibold bg-[#0071E3]/10 text-[#0071E3] dark:bg-[#B9CEE8]/15 dark:text-[#B9CEE8] border border-[#0071E3]/25 dark:border-[#B9CEE8]/30"
+                            title={
+                              !currentUserUid || isBudgetOwnedByUser(b, currentUserUid, currentUserEmail)
+                                ? `Shared with ${(b.sharedWithEmails || []).join(', ')}`
+                                : `Shared by ${b.ownerName || b.ownerEmail || 'Owner'}`
+                            }
+                          >
+                            <Users className="w-2.5 h-2.5" />
+                            {!currentUserUid || isBudgetOwnedByUser(b, currentUserUid, currentUserEmail)
+                              ? `Shared (${b.sharedWithEmails?.length || 0})`
+                              : `Shared · ${b.ownerName || b.ownerEmail || 'Owner'}`}
+                          </span>
+                        )}
                       </div>
                       <span className="text-[11px] text-[#86868B] block mt-0.5">Category: {b.category || budgetCatName}</span>
                     </div>
@@ -912,13 +941,46 @@ export default function BudgetsPage({
                         </button>
                       </div>
                     )}
-                    <button
-                      onClick={() => onDeleteBudget(b.id)}
-                      className="p-1.5 hover:bg-[#F2F2F7] dark:hover:bg-[#333] rounded-full text-[#86868B] hover:text-[#D70015] dark:hover:text-rose-400 transition"
-                      title="Delete Budget"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    {!currentUserUid || isBudgetOwnedByUser(b, currentUserUid, currentUserEmail) ? (
+                      <button
+                        onClick={() => onDeleteBudget(b.id)}
+                        className="p-1.5 hover:bg-[#F2F2F7] dark:hover:bg-[#333] rounded-full text-[#86868B] hover:text-[#D70015] dark:hover:text-rose-400 transition"
+                        title="Delete Budget"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    ) : onLeaveSharedBudget ? (
+                      confirmLeaveBudgetId === b.id ? (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setConfirmLeaveBudgetId(null);
+                              await onLeaveSharedBudget(b.id);
+                            }}
+                            className="px-2 py-1 rounded-full text-[10px] font-semibold bg-[#FF3B30] text-white hover:bg-rose-600 transition"
+                          >
+                            Leave
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmLeaveBudgetId(null)}
+                            className="px-1.5 py-1 rounded-full text-[10px] text-[#86868B] hover:text-[#1D1D1F] dark:hover:text-white"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmLeaveBudgetId(b.id)}
+                          className="p-1.5 hover:bg-[#F2F2F7] dark:hover:bg-[#333] rounded-full text-[#86868B] hover:text-[#D70015] dark:hover:text-rose-400 transition"
+                          title="Leave Shared Account"
+                        >
+                          <LogOut className="w-3.5 h-3.5" />
+                        </button>
+                      )
+                    ) : null}
                   </div>
                 </div>
 

@@ -772,7 +772,7 @@ export default function StatementUploadModal({
                   <option value="" className="bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white">-- Select Account / Budget --</option>
                   {budgets.map(b => (
                     <option key={b.id} value={b.id} className="bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white">
-                      {b.name || b.category} {getAccountTypeLabel(b.accountType)}
+                      {b.name || b.category} {getAccountTypeLabel(b.accountType)}{b.sharedWithEmails && b.sharedWithEmails.length > 0 ? ' · Shared' : ''}
                     </option>
                   ))}
                 </select>
@@ -1151,7 +1151,7 @@ export default function StatementUploadModal({
                         {!defaultBudgetId && <option value="" className="bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white">Select account...</option>}
                         {budgets.map(b => (
                           <option key={b.id} value={b.id} className="bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white">
-                            {b.name || b.category} {getAccountTypeLabel(b.accountType)}
+                            {b.name || b.category} {getAccountTypeLabel(b.accountType)}{b.sharedWithEmails && b.sharedWithEmails.length > 0 ? ' · Shared' : ''}
                           </option>
                         ))}
                       </select>
@@ -1194,7 +1194,7 @@ export default function StatementUploadModal({
                           .map(b => (
                             <option key={b.id} value={b.id} className="bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white">
                               {row.type === 'income' ? '← ' : '→ '}
-                              {b.name || b.category} {getAccountTypeLabel(b.accountType)}
+                              {b.name || b.category} {getAccountTypeLabel(b.accountType)}{b.sharedWithEmails && b.sharedWithEmails.length > 0 ? ' · Shared' : ''}
                             </option>
                           ))}
                       </select>

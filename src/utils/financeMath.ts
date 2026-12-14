@@ -2157,6 +2157,98 @@ export function calculateCreditCardUsedFromAnchor<
   };
 }
 
+// ============================================================================
+// Shared Accounts & Transactions Access Helpers
+// ============================================================================
 
+export function normalizeEmail(email?: string | null): string {
+  return (email || '').trim().toLowerCase().slice(0, 100);
+}
 
+export function isValidEmailAddress(email: string): boolean {
+  const clean = normalizeEmail(email);
+  return clean.length >= 3 && clean.length <= 100 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean);
+}
 
+export function dedupeEmails(emails: Array<string | undefined | null>, maxCount = 15): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of emails) {
+    const clean = normalizeEmail(raw);
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= maxCount) break;
+  }
+  return out;
+}
+
+export function isBudgetShared(b?: { sharedWithEmails?: string[] } | null): boolean {
+  return Boolean(b?.sharedWithEmails && b.sharedWithEmails.length > 0);
+}
+
+export function isBudgetOwnedByUser(
+  b?: { userId?: string } | null,
+  uid?: string | null,
+  email?: string | null
+): boolean {
+  if (!b) return false;
+  if (uid && b.userId === uid) return true;
+  const cleanEmail = normalizeEmail(email);
+  if (cleanEmail && normalizeEmail(b.userId) === cleanEmail) return true;
+  return false;
+}
+
+export function getSharedEmailsForBudget(
+  b?: { ownerEmail?: string; userId?: string; sharedWithEmails?: string[] } | null,
+  fallbackOwnerEmail?: string | null
+): string[] {
+  if (!b || !b.sharedWithEmails || b.sharedWithEmails.length === 0) return [];
+  const ownerEmail = normalizeEmail(b.ownerEmail) || (b.userId && b.userId.includes('@') ? normalizeEmail(b.userId) : normalizeEmail(fallbackOwnerEmail));
+  const collabs = dedupeEmails(b.sharedWithEmails, 15);
+  if (collabs.length === 0) return [];
+  return dedupeEmails([ownerEmail, ...collabs], 16);
+}
+
+export function computeSharedEmailsForTx<
+  B extends { id: string; ownerEmail?: string; userId?: string; sharedWithEmails?: string[] }
+>(
+  tx: { userId?: string; budgetId?: string; transferToBudgetId?: string },
+  budgets: B[],
+  fallbackOwnerEmail?: string | null
+): string[] {
+  const combined: string[] = [];
+  if (tx.budgetId) {
+    const src = budgets.find(b => b.id === tx.budgetId);
+    if (src) {
+      if (isBudgetShared(src)) {
+        combined.push(...getSharedEmailsForBudget(src, fallbackOwnerEmail));
+      } else if (tx.userId && src.userId && tx.userId !== src.userId) {
+        const ownerEm = normalizeEmail(src.ownerEmail) || (src.userId.includes('@') ? normalizeEmail(src.userId) : normalizeEmail(fallbackOwnerEmail));
+        if (ownerEm) combined.push(ownerEm);
+      }
+    }
+  }
+  if (tx.transferToBudgetId) {
+    const dst = budgets.find(b => b.id === tx.transferToBudgetId);
+    if (dst) {
+      if (isBudgetShared(dst)) {
+        combined.push(...getSharedEmailsForBudget(dst, fallbackOwnerEmail));
+      } else if (tx.userId && dst.userId && tx.userId !== dst.userId) {
+        const ownerEm = normalizeEmail(dst.ownerEmail) || (dst.userId.includes('@') ? normalizeEmail(dst.userId) : normalizeEmail(fallbackOwnerEmail));
+        if (ownerEm) combined.push(ownerEm);
+      }
+    }
+  }
+  return dedupeEmails(combined, 16);
+}
+
+export function areStringArraysEqualSet(a?: string[], b?: string[]): boolean {
+  const setA = new Set(dedupeEmails(a || [], 16));
+  const setB = new Set(dedupeEmails(b || [], 16));
+  if (setA.size !== setB.size) return false;
+  for (const item of setA) {
+    if (!setB.has(item)) return false;
+  }
+  return true;
+}

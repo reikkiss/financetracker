@@ -41,6 +41,10 @@ import {
 export interface Transaction {
   id: string;
   userId: string;
+  createdByUserId?: string;
+  createdByEmail?: string;
+  createdByName?: string;
+  sharedWithEmails?: string[];
   title: string;
   amount: number;
   type: 'income' | 'expense';
@@ -846,17 +850,24 @@ export default function DashboardPage({
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <span className="text-[11px] uppercase tracking-[0.06em] font-semibold text-[#6B7280] dark:text-[#8C8E96] block">
-                        {isCredit
-                          ? 'Credit Card'
-                          : isLoan
-                          ? 'Loan Facility'
-                          : isBank
-                          ? 'Bank Account'
-                          : isDebit
-                          ? 'Debit Account'
-                          : 'Budget Envelope'}
-                      </span>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-[11px] uppercase tracking-[0.06em] font-semibold text-[#6B7280] dark:text-[#8C8E96]">
+                          {isCredit
+                            ? 'Credit Card'
+                            : isLoan
+                            ? 'Loan Facility'
+                            : isBank
+                            ? 'Bank Account'
+                            : isDebit
+                            ? 'Debit Account'
+                            : 'Budget Envelope'}
+                        </span>
+                        {b.sharedWithEmails && b.sharedWithEmails.length > 0 && (
+                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-[#0071E3]/10 text-[#0071E3] dark:bg-[#B9CEE8]/15 dark:text-[#B9CEE8]">
+                            Shared
+                          </span>
+                        )}
+                      </div>
                       <h4 className="text-base font-semibold text-[#0E0E11] dark:text-white tracking-tight mt-0.5 truncate">
                         {b.name || b.category}
                       </h4>
@@ -1211,6 +1222,14 @@ export default function DashboardPage({
                               </span>
                             </>
                           ) : null}
+                          {t.sharedWithEmails && t.sharedWithEmails.length > 0 && (
+                            <>
+                              <span>·</span>
+                              <span className="text-[#0071E3] dark:text-[#B9CEE8] font-medium">
+                                Shared{t.createdByName ? ` · By ${t.createdByName}` : t.createdByEmail ? ` · By ${t.createdByEmail}` : ''}
+                              </span>
+                            </>
+                          )}
                         </div>
                       </div>
                     </div>

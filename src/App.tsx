@@ -33,6 +33,8 @@ import {
   writeBatch,
   query,
   where,
+  limit,
+  onSnapshot,
   DocumentReference
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
@@ -59,7 +61,12 @@ import {
   isTransactionPreCardAnchor,
   parseDayOfMonth,
   getActiveCreditCardCycleKey,
-  getCreditCardCycleForMonth
+  getCreditCardCycleForMonth,
+  normalizeEmail,
+  dedupeEmails,
+  isBudgetOwnedByUser,
+  computeSharedEmailsForTx,
+  areStringArraysEqualSet
 } from './utils/financeMath';
 import TransactionsPage from './components/TransactionsPage';
 import SettingsPage from './components/SettingsPage';
@@ -159,6 +166,10 @@ interface UserProfile {
 export interface Transaction {
   id: string;
   userId: string;
+  createdByUserId?: string;
+  createdByEmail?: string;
+  createdByName?: string;
+  sharedWithEmails?: string[];
   title: string;
   amount: number;
   type: 'income' | 'expense';
@@ -258,8 +269,38 @@ export default function App() {
     return transactions.filter(t => t.date && t.date.startsWith(globalSelectedMonth));
   }, [transactions, globalSelectedMonth]);
 
+  const autoHealedCardsSessionRef = useRef<Set<string>>(new Set());
+
+  const sortBudgetsForUser = useCallback((list: Budget[], userId: string): Budget[] => {
+    let savedOrderIds: string[] = [];
+    try {
+      const rawOrder = localStorage.getItem(`seashore_budget_order_${userId}`);
+      if (rawOrder) savedOrderIds = JSON.parse(rawOrder);
+    } catch {
+      // ignore
+    }
+    return [...list].sort((a, b) => {
+      const aIsOwned = a.userId === userId;
+      const bIsOwned = b.userId === userId;
+      const aHasOrder = aIsOwned && typeof a.order === 'number' && !isNaN(a.order);
+      const bHasOrder = bIsOwned && typeof b.order === 'number' && !isNaN(b.order);
+      if (aHasOrder && bHasOrder && a.order !== b.order) {
+        return (a.order as number) - (b.order as number);
+      }
+      const aIdx = savedOrderIds.indexOf(a.id);
+      const bIdx = savedOrderIds.indexOf(b.id);
+      if (aIdx !== -1 && bIdx !== -1) return aIdx - bIdx;
+      if (aIdx !== -1) return -1;
+      if (bIdx !== -1) return 1;
+      if (aHasOrder && !bHasOrder) return -1;
+      if (!aHasOrder && bHasOrder) return 1;
+      return (a.name || a.category || '').localeCompare(b.name || b.category || '');
+    });
+  }, []);
+
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      autoHealedCardsSessionRef.current.clear();
       setFirebaseUser(user);
       if (user) {
         try {
@@ -297,90 +338,191 @@ export default function App() {
         await setDoc(userRef, newProfile);
         setCurrentUserProfile(newProfile);
       }
-      await fetchUserData(user.uid);
+      await fetchUserData(user.uid, user.email, Boolean(user.emailVerified));
     } catch (err) {
       handleFirestoreError(err, OperationType.GET, `users/${user.uid}`);
     }
   };
 
-  const fetchUserData = async (userId: string) => {
+  const reconcileInitialOwnedCards = useCallback((budgetList: Budget[], txList: Transaction[], userId: string): Budget[] => {
+    const healedCards: Array<{ id: string; nextUsed: number }> = [];
+    const reconciled = budgetList.map(b => {
+      if (b.accountType !== 'credit_card' || b.userId !== userId) return b;
+      if (autoHealedCardsSessionRef.current.has(b.id)) return b;
+      const ccSum = calculateCreditCardCycleSummary(b, null, txList);
+      const wasDeflatedByPriorPayment =
+        ccSum.unbackedPriorPaymentsTotal > 0.01 &&
+        Math.abs(ccSum.usedBalance - ccSum.flatLedgerNetDebt) <= 0.05;
+      const wasInflatedByUnappliedCredits =
+        ccSum.trackedCreditsTotal > 0.01 &&
+        Math.abs(ccSum.usedBalance - (ccSum.allTimeLedgerNetDebt + ccSum.trackedCreditsTotal)) <= 0.05;
+      const wasFrozenAtAnchorMissingPostAnchor =
+        Boolean(ccSum.anchorDate) &&
+        ccSum.trackedLedgerDiff > 0.01 &&
+        ccSum.usedBalance < ccSum.allTimeLedgerNetDebt - 0.01;
+      const preAnchorNet = Number(
+        ((ccSum.allTimeCharges - ccSum.allTimePayments) - (ccSum.trackedCharges - ccSum.trackedPayments)).toFixed(2)
+      );
+      const wasInflatedByPreAnchorTransactions =
+        Boolean(ccSum.anchorDate) &&
+        ((preAnchorNet > 0.01 &&
+          Math.abs(ccSum.usedBalance - (ccSum.allTimeLedgerNetDebt + preAnchorNet)) <= 0.05) ||
+          (ccSum.trackedCharges <= 0.01 &&
+            ccSum.trackedPayments <= 0.01 &&
+            Math.abs(ccSum.usedBalance - ccSum.allTimeLedgerNetDebt) > 0.01));
+      autoHealedCardsSessionRef.current.add(b.id);
+      if (
+        (wasDeflatedByPriorPayment ||
+          wasInflatedByUnappliedCredits ||
+          wasFrozenAtAnchorMissingPostAnchor ||
+          wasInflatedByPreAnchorTransactions) &&
+        Math.abs(ccSum.allTimeLedgerNetDebt - ccSum.usedBalance) > 0.01
+      ) {
+        healedCards.push({ id: b.id, nextUsed: ccSum.allTimeLedgerNetDebt });
+        return { ...b, actualUsedAmount: ccSum.allTimeLedgerNetDebt };
+      }
+      return b;
+    });
+    for (const cardFix of healedCards) {
+      updateDoc(doc(db, 'budgets', cardFix.id), { actualUsedAmount: cardFix.nextUsed }).catch(err =>
+        console.warn(`Auto-reconcile credit card ${cardFix.id} failed:`, err)
+      );
+    }
+    return reconciled;
+  }, []);
+
+  const fetchUserData = async (userId: string, userEmail?: string | null, emailVerified = true) => {
+    const cleanEmail = normalizeEmail(userEmail);
     try {
-      const [txSnap, budgetSnap] = await Promise.all([
-        getDocs(query(collection(db, 'transactions'), where('userId', '==', userId))),
-        getDocs(query(collection(db, 'budgets'), where('userId', '==', userId)))
-      ]);
-      const fetchedTxs = txSnap.docs.map(d => ({ id: d.id, ...d.data() } as Transaction));
-      fetchedTxs.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+      const queries: Array<Promise<any>> = [
+        getDocs(query(collection(db, 'transactions'), where('userId', '==', userId), limit(1000))),
+        getDocs(query(collection(db, 'budgets'), where('userId', '==', userId), limit(500)))
+      ];
+      if (cleanEmail && emailVerified) {
+        queries.push(
+          getDocs(query(collection(db, 'transactions'), where('sharedWithEmails', 'array-contains', cleanEmail), limit(1000))),
+          getDocs(query(collection(db, 'budgets'), where('sharedWithEmails', 'array-contains', cleanEmail), limit(500)))
+        );
+      }
+      const results = await Promise.all(queries);
+      const ownedTxSnap = results[0];
+      const ownedBudgetSnap = results[1];
+      const sharedTxSnap = results[2];
+      const sharedBudgetSnap = results[3];
+
+      const txMap = new Map<string, Transaction>();
+      ownedTxSnap.docs.forEach((d: any) => txMap.set(d.id, { id: d.id, ...d.data() } as Transaction));
+      sharedTxSnap?.docs.forEach((d: any) => txMap.set(d.id, { id: d.id, ...d.data() } as Transaction));
+      const fetchedTxs = Array.from(txMap.values()).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
       setTransactions(fetchedTxs);
-      const fetchedBudgets = budgetSnap.docs.map(d => ({ id: d.id, ...d.data() } as Budget));
-      let savedOrderIds: string[] = [];
-      try {
-        const rawOrder = localStorage.getItem(`seashore_budget_order_${userId}`);
-        if (rawOrder) savedOrderIds = JSON.parse(rawOrder);
-      } catch {
-        // ignore
-      }
-      fetchedBudgets.sort((a, b) => {
-        const aHasOrder = typeof a.order === 'number' && !isNaN(a.order);
-        const bHasOrder = typeof b.order === 'number' && !isNaN(b.order);
-        if (aHasOrder && bHasOrder && a.order !== b.order) {
-          return (a.order as number) - (b.order as number);
-        }
-        if (aHasOrder && !bHasOrder) return -1;
-        if (!aHasOrder && bHasOrder) return 1;
-        const aIdx = savedOrderIds.indexOf(a.id);
-        const bIdx = savedOrderIds.indexOf(b.id);
-        if (aIdx !== -1 && bIdx !== -1) return aIdx - bIdx;
-        if (aIdx !== -1) return -1;
-        if (bIdx !== -1) return 1;
-        return (a.name || a.category || '').localeCompare(b.name || b.category || '');
-      });
-      const healedCards: Array<{ id: string; nextUsed: number }> = [];
-      const reconciledBudgets = fetchedBudgets.map(b => {
-        if (b.accountType !== 'credit_card') return b;
-        const ccSum = calculateCreditCardCycleSummary(b, null, fetchedTxs);
-        const wasDeflatedByPriorPayment =
-          ccSum.unbackedPriorPaymentsTotal > 0.01 &&
-          Math.abs(ccSum.usedBalance - ccSum.flatLedgerNetDebt) <= 0.05;
-        const wasInflatedByUnappliedCredits =
-          ccSum.trackedCreditsTotal > 0.01 &&
-          Math.abs(ccSum.usedBalance - (ccSum.allTimeLedgerNetDebt + ccSum.trackedCreditsTotal)) <= 0.05;
-        const wasFrozenAtAnchorMissingPostAnchor =
-          Boolean(ccSum.anchorDate) &&
-          ccSum.trackedLedgerDiff > 0.01 &&
-          ccSum.usedBalance < ccSum.allTimeLedgerNetDebt - 0.01;
-        const preAnchorNet = Number(
-          ((ccSum.allTimeCharges - ccSum.allTimePayments) - (ccSum.trackedCharges - ccSum.trackedPayments)).toFixed(2)
-        );
-        const wasInflatedByPreAnchorTransactions =
-          Boolean(ccSum.anchorDate) &&
-          ((preAnchorNet > 0.01 &&
-            Math.abs(ccSum.usedBalance - (ccSum.allTimeLedgerNetDebt + preAnchorNet)) <= 0.05) ||
-            (ccSum.trackedCharges <= 0.01 &&
-              ccSum.trackedPayments <= 0.01 &&
-              Math.abs(ccSum.usedBalance - ccSum.allTimeLedgerNetDebt) > 0.01));
-        if (
-          (wasDeflatedByPriorPayment ||
-            wasInflatedByUnappliedCredits ||
-            wasFrozenAtAnchorMissingPostAnchor ||
-            wasInflatedByPreAnchorTransactions) &&
-          Math.abs(ccSum.allTimeLedgerNetDebt - ccSum.usedBalance) > 0.01
-        ) {
-          healedCards.push({ id: b.id, nextUsed: ccSum.allTimeLedgerNetDebt });
-          return { ...b, actualUsedAmount: ccSum.allTimeLedgerNetDebt };
-        }
-        return b;
-      });
+
+      const budgetMap = new Map<string, Budget>();
+      ownedBudgetSnap.docs.forEach((d: any) => budgetMap.set(d.id, { id: d.id, ...d.data() } as Budget));
+      sharedBudgetSnap?.docs.forEach((d: any) => budgetMap.set(d.id, { id: d.id, ...d.data() } as Budget));
+      const sortedBudgets = sortBudgetsForUser(Array.from(budgetMap.values()), userId);
+      const reconciledBudgets = reconcileInitialOwnedCards(sortedBudgets, fetchedTxs, userId);
       setBudgets(reconciledBudgets);
-      for (const cardFix of healedCards) {
-        updateDoc(doc(db, 'budgets', cardFix.id), { actualUsedAmount: cardFix.nextUsed }).catch(err =>
-          console.warn(`Auto-reconcile credit card ${cardFix.id} failed:`, err)
-        );
-      }
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, 'transactions/budgets');
     }
   };
+
+  // Real-time synchronization across shared accounts and shared transactions
+  useEffect(() => {
+    const uid = firebaseUser?.uid;
+    if (!uid) return;
+    const cleanEmail = normalizeEmail(firebaseUser?.email);
+    const canListenShared = Boolean(cleanEmail && firebaseUser?.emailVerified);
+
+    let ownedTxs: Transaction[] = [];
+    let sharedTxs: Transaction[] = [];
+    let ownedBudgets: Budget[] = [];
+    let sharedBudgets: Budget[] = [];
+    let gotOwnedTxs = false;
+    let gotOwnedBudgets = false;
+
+    const flushTxs = () => {
+      const merged = new Map<string, Transaction>();
+      ownedTxs.forEach(t => merged.set(t.id, t));
+      sharedTxs.forEach(t => merged.set(t.id, t));
+      const list = Array.from(merged.values()).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+      setTransactions(list);
+    };
+
+    const flushBudgets = () => {
+      const merged = new Map<string, Budget>();
+      ownedBudgets.forEach(b => merged.set(b.id, b));
+      sharedBudgets.forEach(b => merged.set(b.id, b));
+      const sorted = sortBudgetsForUser(Array.from(merged.values()), uid);
+      setBudgets(sorted);
+    };
+
+    const unsubs: Array<() => void> = [];
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'transactions'), where('userId', '==', uid), limit(1000)),
+        snap => {
+          ownedTxs = snap.docs.map(d => ({ id: d.id, ...d.data() } as Transaction));
+          gotOwnedTxs = true;
+          flushTxs();
+        },
+        err => {
+          console.warn('Owned transactions listener error:', err);
+        }
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'budgets'), where('userId', '==', uid), limit(500)),
+        snap => {
+          ownedBudgets = snap.docs.map(d => ({ id: d.id, ...d.data() } as Budget));
+          gotOwnedBudgets = true;
+          flushBudgets();
+        },
+        err => {
+          console.warn('Owned budgets listener error:', err);
+        }
+      )
+    );
+
+    if (canListenShared) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'transactions'), where('sharedWithEmails', 'array-contains', cleanEmail), limit(1000)),
+          snap => {
+            sharedTxs = snap.docs.map(d => ({ id: d.id, ...d.data() } as Transaction));
+            if (gotOwnedTxs || snap.docs.length > 0) {
+              flushTxs();
+            }
+          },
+          err => {
+            console.warn('Shared transactions listener error:', err);
+          }
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'budgets'), where('sharedWithEmails', 'array-contains', cleanEmail), limit(500)),
+          snap => {
+            sharedBudgets = snap.docs.map(d => ({ id: d.id, ...d.data() } as Budget));
+            if (gotOwnedBudgets || snap.docs.length > 0) {
+              flushBudgets();
+            }
+          },
+          err => {
+            console.warn('Shared budgets listener error:', err);
+          }
+        )
+      );
+    }
+
+    return () => {
+      unsubs.forEach(u => u());
+    };
+  }, [firebaseUser?.uid, firebaseUser?.email, firebaseUser?.emailVerified, sortBudgetsForUser]);
 
   const handleGoogleSignIn = async () => {
     if (isLoggingIn) return;
@@ -419,21 +561,60 @@ export default function App() {
 
     const uid = user.uid;
     const email = (user.email || '').trim();
+    const emailLower = normalizeEmail(email);
     const refsToDelete = new Map<string, DocumentReference>();
 
-    // Always include every currently loaded transaction & budget for this user
+    // Only delete transactions & budgets actually owned by this user (never delete another owner's shared accounts)
     transactionsRef.current.forEach(tx => {
-      if (tx?.id) {
+      if (tx?.id && (tx.userId === uid || (email && tx.userId === email))) {
         const ref = doc(db, 'transactions', tx.id);
         refsToDelete.set(ref.path, ref);
       }
     });
     budgetsRef.current.forEach(b => {
-      if (b?.id) {
+      if (b?.id && (b.userId === uid || (email && b.userId === email))) {
         const ref = doc(db, 'budgets', b.id);
         refsToDelete.set(ref.path, ref);
       }
     });
+
+    // Remove this user's email from shared accounts & transactions owned by others
+    if (emailLower) {
+      const sharedTxsToLeave = transactionsRef.current.filter(
+        t => t.userId !== uid && (!email || t.userId !== email) && (t.sharedWithEmails || []).includes(emailLower)
+      );
+      const sharedBudgetsToLeave = budgetsRef.current.filter(
+        b => b.userId !== uid && (!email || b.userId !== email) && (b.sharedWithEmails || []).includes(emailLower)
+      );
+      for (let i = 0; i < sharedTxsToLeave.length; i += 400) {
+        const slice = sharedTxsToLeave.slice(i, i + 400);
+        const batch = writeBatch(db);
+        slice.forEach(t => {
+          batch.update(doc(db, 'transactions', t.id), {
+            sharedWithEmails: (t.sharedWithEmails || []).filter(e => e !== emailLower)
+          });
+        });
+        try {
+          await batch.commit();
+        } catch (err) {
+          console.warn('Shared transaction leave during account delete skipped:', err);
+        }
+      }
+      for (let i = 0; i < sharedBudgetsToLeave.length; i += 400) {
+        const slice = sharedBudgetsToLeave.slice(i, i + 400);
+        const batch = writeBatch(db);
+        slice.forEach(b => {
+          batch.update(doc(db, 'budgets', b.id), {
+            sharedWithEmails: (b.sharedWithEmails || []).filter(e => e !== emailLower)
+          });
+        });
+        try {
+          await batch.commit();
+        } catch (err) {
+          console.warn('Shared budget leave during account delete skipped:', err);
+        }
+      }
+    }
 
     // Query primary user-owned collections by UID
     for (const colName of ['transactions', 'budgets'] as const) {
@@ -443,15 +624,6 @@ export default function App() {
       } catch (err) {
         handleFirestoreError(err, OperationType.LIST, colName);
       }
-
-      if (email) {
-        try {
-          const emailSnap = await getDocs(query(collection(db, colName), where('userId', '==', email)));
-          emailSnap.docs.forEach(d => refsToDelete.set(d.ref.path, d.ref));
-        } catch (err) {
-          console.warn(`Optional email-scoped cleanup query skipped for ${colName}:`, err);
-        }
-      }
     }
 
     // Query optional secondary collections (goals, investments) safely without blocking core cleanup
@@ -459,29 +631,14 @@ export default function App() {
       try {
         const uidSnap = await getDocs(query(collection(db, colName), where('userId', '==', uid)));
         uidSnap.docs.forEach(d => refsToDelete.set(d.ref.path, d.ref));
-        if (email) {
-          const emailSnap = await getDocs(query(collection(db, colName), where('userId', '==', email)));
-          emailSnap.docs.forEach(d => refsToDelete.set(d.ref.path, d.ref));
-        }
       } catch (err) {
         console.warn(`Optional collection cleanup skipped for ${colName}:`, err);
       }
     }
 
-    // User profile document(s)
+    // User profile document
     const uidUserRef = doc(db, 'users', uid);
     refsToDelete.set(uidUserRef.path, uidUserRef);
-    if (email && email !== uid) {
-      try {
-        const emailUserRef = doc(db, 'users', email);
-        const emailUserSnap = await getDoc(emailUserRef);
-        if (emailUserSnap.exists()) {
-          refsToDelete.set(emailUserRef.path, emailUserRef);
-        }
-      } catch {
-        // Ignore if email-keyed profile doc does not exist
-      }
-    }
 
     // Commit batch deletes, falling back to individual deleteDoc calls if a batch hits a snag
     const allRefs = Array.from(refsToDelete.values());
@@ -919,14 +1076,137 @@ export default function App() {
     return { nextBudgets: working, touchedIds: Array.from(touchedIds) };
   };
 
+  const attachTxSharingMeta = (
+    tx: Transaction,
+    budgetList: Budget[],
+    isNewCreation: boolean,
+    hadPreviousSharing = false
+  ): Transaction => {
+    const myEmail = normalizeEmail(currentUserProfile?.email || firebaseUser?.email);
+    const myName = (currentUserProfile?.name || firebaseUser?.displayName || myEmail || 'Member').slice(0, 100);
+    const nextShared = computeSharedEmailsForTx(tx, budgetList, myEmail);
+    const out: Transaction = {
+      ...tx,
+      ...(isNewCreation && firebaseUser
+        ? {
+            createdByUserId: firebaseUser.uid,
+            ...(myEmail ? { createdByEmail: myEmail } : {}),
+            createdByName: myName
+          }
+        : {}),
+      ...(nextShared.length > 0
+        ? { sharedWithEmails: nextShared }
+        : hadPreviousSharing || (tx.sharedWithEmails && tx.sharedWithEmails.length > 0)
+        ? { sharedWithEmails: [] }
+        : {})
+    };
+    return stripUndefined(out);
+  };
+
+  const syncTransactionsForBudgetSharing = async (budgetId: string, nextBudgetsSnapshot: Budget[]) => {
+    const myEmail = normalizeEmail(currentUserProfile?.email || firebaseUser?.email);
+    const affectedTxs = transactionsRef.current.filter(
+      t => t.budgetId === budgetId || t.transferToBudgetId === budgetId
+    );
+    if (affectedTxs.length === 0) return;
+
+    const updates: Array<{ tx: Transaction; nextShared: string[] }> = [];
+    for (const tx of affectedTxs) {
+      const nextShared = computeSharedEmailsForTx(tx, nextBudgetsSnapshot, myEmail);
+      if (!areStringArraysEqualSet(tx.sharedWithEmails, nextShared)) {
+        updates.push({ tx, nextShared });
+      }
+    }
+    if (updates.length === 0) return;
+
+    const BATCH_LIMIT = 400;
+    for (let i = 0; i < updates.length; i += BATCH_LIMIT) {
+      const slice = updates.slice(i, i + BATCH_LIMIT);
+      const batch = writeBatch(db);
+      slice.forEach(({ tx, nextShared }) => {
+        batch.update(doc(db, 'transactions', tx.id), { sharedWithEmails: nextShared });
+      });
+      try {
+        await batch.commit();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `transactions/sync_sharing_${budgetId}`);
+      }
+    }
+
+    const updatedMap = new Map<string, string[]>(updates.map(u => [u.tx.id, u.nextShared]));
+    setTransactions(prev =>
+      prev.map(t => (updatedMap.has(t.id) ? { ...t, sharedWithEmails: updatedMap.get(t.id) } : t))
+    );
+  };
+
+  const handleLeaveSharedBudget = async (budgetId: string) => {
+    if (!firebaseUser) return;
+    const myEmail = normalizeEmail(currentUserProfile?.email || firebaseUser.email);
+    if (!myEmail) return;
+    const target = budgetsRef.current.find(b => b.id === budgetId);
+    if (!target || isBudgetOwnedByUser(target, firebaseUser.uid, myEmail)) return;
+
+    const nextShared = (target.sharedWithEmails || []).filter(e => normalizeEmail(e) !== myEmail);
+    const affectedTxs = transactionsRef.current.filter(
+      t =>
+        (t.budgetId === budgetId || t.transferToBudgetId === budgetId) &&
+        (t.sharedWithEmails || []).some(e => normalizeEmail(e) === myEmail)
+    );
+
+    const BATCH_LIMIT = 400;
+    for (let i = 0; i < affectedTxs.length; i += BATCH_LIMIT) {
+      const slice = affectedTxs.slice(i, i + BATCH_LIMIT);
+      const batch = writeBatch(db);
+      slice.forEach(t => {
+        const filtered = (t.sharedWithEmails || []).filter(e => normalizeEmail(e) !== myEmail);
+        batch.update(doc(db, 'transactions', t.id), { sharedWithEmails: filtered });
+      });
+      try {
+        await batch.commit();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `transactions/leave_${budgetId}`);
+        return;
+      }
+    }
+
+    try {
+      await updateDoc(doc(db, 'budgets', budgetId), { sharedWithEmails: nextShared });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`);
+      return;
+    }
+
+    setBudgets(prev => prev.filter(b => b.id !== budgetId));
+    setTransactions(prev =>
+      prev.filter(t => {
+        if (t.userId === firebaseUser.uid) return true;
+        if (t.budgetId === budgetId || t.transferToBudgetId === budgetId) {
+          const remainingEmails = (t.sharedWithEmails || []).filter(e => normalizeEmail(e) !== myEmail);
+          return remainingEmails.includes(myEmail);
+        }
+        return true;
+      })
+    );
+    if (editingBudget?.id === budgetId) {
+      setEditingBudget(null);
+    }
+  };
+
   const persistTouchedBudgets = async (touchedIds: string[], updatedBudgets: Budget[]) => {
     const uniqueIds = Array.from(new Set(touchedIds));
     if (uniqueIds.length === 0) return updatedBudgets;
     for (const budgetId of uniqueIds) {
       const target = updatedBudgets.find(b => b.id === budgetId);
       if (!target) continue;
+      const patch = stripUndefined({
+        actualUsedAmount: target.actualUsedAmount,
+        accountBalance: target.accountBalance,
+        openingBalance: target.openingBalance,
+        loanQuotas: target.loanQuotas
+      });
+      if (Object.keys(patch).length === 0) continue;
       try {
-        await setDoc(doc(db, 'budgets', budgetId), stripUndefined(target));
+        await updateDoc(doc(db, 'budgets', budgetId), patch);
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`);
       }
@@ -1063,21 +1343,25 @@ export default function App() {
       : 'Self Transfer';
     const id = `tx_tr_${Date.now()}`;
 
-    const newTx: Transaction = stripUndefined({
-      id,
-      userId: firebaseUser.uid,
-      title: (title || defaultLabel).slice(0, 200),
-      amount: Math.abs(Number(amount) || 0),
-      type: 'expense',
-      category: isPayingDebt ? 'Debt Payment' : 'Transfer',
-      date: (date || new Date().toISOString().split('T')[0]).slice(0, 20),
-      notes: (notes || '').trim().slice(0, 500),
-      budgetId: fromBudgetId.slice(0, 50),
-      transferToBudgetId: toBudgetId.slice(0, 50),
-      isTransfer: true,
-      isLoanPayment: isPayingDebt,
-      ...(alreadyIncludedInAnchor ? { alreadyIncludedInAnchor: true } : {})
-    });
+    const newTx: Transaction = attachTxSharingMeta(
+      {
+        id,
+        userId: firebaseUser.uid,
+        title: (title || defaultLabel).slice(0, 200),
+        amount: Math.abs(Number(amount) || 0),
+        type: 'expense',
+        category: isPayingDebt ? 'Debt Payment' : 'Transfer',
+        date: (date || new Date().toISOString().split('T')[0]).slice(0, 20),
+        notes: (notes || '').trim().slice(0, 500),
+        budgetId: fromBudgetId.slice(0, 50),
+        transferToBudgetId: toBudgetId.slice(0, 50),
+        isTransfer: true,
+        isLoanPayment: isPayingDebt,
+        ...(alreadyIncludedInAnchor ? { alreadyIncludedInAnchor: true } : {})
+      },
+      budgets,
+      true
+    );
 
     const { enrichedTx, nextBudgets, touchedIds } = applySingleTxInMemory(newTx, budgets);
     try {
@@ -1137,25 +1421,30 @@ export default function App() {
 
     const preservedStatementCycle = (primaryTx.statementCycle || partnerTx?.statementCycle || '').slice(0, 20);
 
-    const mergedTx: Transaction = stripUndefined({
-      ...primaryTx,
-      id: primaryTx.id,
-      userId: primaryTx.userId || firebaseUser.uid,
-      title: (title || primaryTx.title || 'Bank Transfer').trim().slice(0, 200),
-      amount: Math.abs(Number(amount) || 0),
-      type: 'expense' as const,
-      category: (toIsDebt ? 'Debt Payment' : 'Transfer').slice(0, 50),
-      date: (date || primaryTx.date || new Date().toISOString().split('T')[0]).slice(0, 20),
-      notes: combinedNotes || undefined,
-      budgetId: fromBudgetId.slice(0, 50),
-      transferToBudgetId: toBudgetId.slice(0, 50),
-      isTransfer: true,
-      isLoanPayment: toIsDebt,
-      ...(preservedStatementCycle ? { statementCycle: preservedStatementCycle } : {}),
-      ...(toAcc?.accountType !== 'loan'
-        ? { loanPrincipalPaid: undefined, loanInterestPaid: undefined, paidQuotaIds: undefined }
-        : {})
-    });
+    const mergedTx: Transaction = attachTxSharingMeta(
+      {
+        ...primaryTx,
+        id: primaryTx.id,
+        userId: primaryTx.userId || firebaseUser.uid,
+        title: (title || primaryTx.title || 'Bank Transfer').trim().slice(0, 200),
+        amount: Math.abs(Number(amount) || 0),
+        type: 'expense' as const,
+        category: (toIsDebt ? 'Debt Payment' : 'Transfer').slice(0, 50),
+        date: (date || primaryTx.date || new Date().toISOString().split('T')[0]).slice(0, 20),
+        notes: combinedNotes || undefined,
+        budgetId: fromBudgetId.slice(0, 50),
+        transferToBudgetId: toBudgetId.slice(0, 50),
+        isTransfer: true,
+        isLoanPayment: toIsDebt,
+        ...(preservedStatementCycle ? { statementCycle: preservedStatementCycle } : {}),
+        ...(toAcc?.accountType !== 'loan'
+          ? { loanPrincipalPaid: undefined, loanInterestPaid: undefined, paidQuotaIds: undefined }
+          : {})
+      },
+      step2.nextBudgets,
+      false,
+      Boolean(primaryTx.sharedWithEmails?.length || partnerTx?.sharedWithEmails?.length)
+    );
 
     const applied = applySingleTxInMemory(mergedTx, step2.nextBudgets, ledgerAfter2);
 
@@ -1236,25 +1525,30 @@ export default function App() {
 
       const preservedStatementCycle = (latestPrimary.statementCycle || latestPartner.statementCycle || '').slice(0, 20);
 
-      const mergedTx: Transaction = stripUndefined({
-        ...latestPrimary,
-        id: latestPrimary.id,
-        userId: latestPrimary.userId || firebaseUser.uid,
-        title: (pair.title || latestPrimary.title || 'Bank Transfer').trim().slice(0, 200),
-        amount: Math.abs(Number(pair.amount) || 0),
-        type: 'expense' as const,
-        category: (toIsDebt ? 'Debt Payment' : 'Transfer').slice(0, 50),
-        date: (pair.date || latestPrimary.date || new Date().toISOString().split('T')[0]).slice(0, 20),
-        notes: combinedNotes || undefined,
-        budgetId: pair.fromBudgetId.slice(0, 50),
-        transferToBudgetId: pair.toBudgetId.slice(0, 50),
-        isTransfer: true,
-        isLoanPayment: toIsDebt,
-        ...(preservedStatementCycle ? { statementCycle: preservedStatementCycle } : {}),
-        ...(toAcc?.accountType !== 'loan'
-          ? { loanPrincipalPaid: undefined, loanInterestPaid: undefined, paidQuotaIds: undefined }
-          : {})
-      });
+      const mergedTx: Transaction = attachTxSharingMeta(
+        {
+          ...latestPrimary,
+          id: latestPrimary.id,
+          userId: latestPrimary.userId || firebaseUser.uid,
+          title: (pair.title || latestPrimary.title || 'Bank Transfer').trim().slice(0, 200),
+          amount: Math.abs(Number(pair.amount) || 0),
+          type: 'expense' as const,
+          category: (toIsDebt ? 'Debt Payment' : 'Transfer').slice(0, 50),
+          date: (pair.date || latestPrimary.date || new Date().toISOString().split('T')[0]).slice(0, 20),
+          notes: combinedNotes || undefined,
+          budgetId: pair.fromBudgetId.slice(0, 50),
+          transferToBudgetId: pair.toBudgetId.slice(0, 50),
+          isTransfer: true,
+          isLoanPayment: toIsDebt,
+          ...(preservedStatementCycle ? { statementCycle: preservedStatementCycle } : {}),
+          ...(toAcc?.accountType !== 'loan'
+            ? { loanPrincipalPaid: undefined, loanInterestPaid: undefined, paidQuotaIds: undefined }
+            : {})
+        },
+        step2.nextBudgets,
+        false,
+        Boolean(latestPrimary.sharedWithEmails?.length || latestPartner.sharedWithEmails?.length)
+      );
 
       const applied = applySingleTxInMemory(mergedTx, step2.nextBudgets, ledgerBeforeApply);
       workingBudgets = applied.nextBudgets;
@@ -1333,21 +1627,25 @@ export default function App() {
         r.isLoanPayment ||
         (isTransferTx && targetBudget && (targetBudget.accountType === 'loan' || targetBudget.accountType === 'credit_card'))
       );
-      const newTx: Transaction = stripUndefined({
-        id,
-        userId: firebaseUser.uid,
-        title: (r.title || 'Transaction').trim().slice(0, 200),
-        amount: stmtAmt,
-        type: incomingType,
-        category: (isTransferTx ? (isDebtPay ? 'Debt Payment' : (r.category || 'Transfer')) : r.category || 'Other').trim().slice(0, 50),
-        date: (r.date || new Date().toISOString().split('T')[0]).slice(0, 20),
-        notes: (r.notes || '').trim().slice(0, 500),
-        ...(r.budgetId ? { budgetId: r.budgetId.slice(0, 50) } : {}),
-        isLoanPayment: isDebtPay,
-        isTransfer: isTransferTx,
-        ...(isTransferTx && r.transferToBudgetId ? { transferToBudgetId: r.transferToBudgetId.slice(0, 50) } : {}),
-        ...(r.statementCycle ? { statementCycle: r.statementCycle.slice(0, 20) } : {})
-      });
+      const newTx: Transaction = attachTxSharingMeta(
+        {
+          id,
+          userId: firebaseUser.uid,
+          title: (r.title || 'Transaction').trim().slice(0, 200),
+          amount: stmtAmt,
+          type: incomingType,
+          category: (isTransferTx ? (isDebtPay ? 'Debt Payment' : (r.category || 'Transfer')) : r.category || 'Other').trim().slice(0, 50),
+          date: (r.date || new Date().toISOString().split('T')[0]).slice(0, 20),
+          notes: (r.notes || '').trim().slice(0, 500),
+          ...(r.budgetId ? { budgetId: r.budgetId.slice(0, 50) } : {}),
+          isLoanPayment: isDebtPay,
+          isTransfer: isTransferTx,
+          ...(isTransferTx && r.transferToBudgetId ? { transferToBudgetId: r.transferToBudgetId.slice(0, 50) } : {}),
+          ...(r.statementCycle ? { statementCycle: r.statementCycle.slice(0, 20) } : {})
+        },
+        workingBudgets,
+        true
+      );
 
       const { enrichedTx, nextBudgets, touchedIds } = applySingleTxInMemory(newTx, workingBudgets, workingTxs);
       workingBudgets = nextBudgets;
@@ -1388,7 +1686,7 @@ export default function App() {
     );
     const updatedBudget: Budget = stripUndefined({ ...target, items: updatedItems });
     try {
-      await setDoc(doc(db, 'budgets', budgetId), updatedBudget);
+      await updateDoc(doc(db, 'budgets', budgetId), { items: updatedItems });
       setBudgets(prev => prev.map(b => (b.id === budgetId ? updatedBudget : b)));
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`);
@@ -1506,7 +1804,10 @@ export default function App() {
     }
 
     try {
-      await setDoc(doc(db, 'budgets', target.id), updatedBudget);
+      await updateDoc(doc(db, 'budgets', target.id), {
+        actualUsedAmount: remPrin,
+        loanQuotas: workingQuotas
+      });
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `budgets/${target.id}`);
     }
@@ -1610,7 +1911,10 @@ export default function App() {
 
       const updatedBudget: Budget = stripUndefined({ ...target, actualUsedAmount: nextUsed, loanQuotas: updatedQuotas });
       try {
-        await setDoc(doc(db, 'budgets', budgetId), updatedBudget);
+        await updateDoc(doc(db, 'budgets', budgetId), {
+          actualUsedAmount: nextUsed,
+          loanQuotas: updatedQuotas
+        });
         setBudgets(prev => prev.map(b => (b.id === budgetId ? updatedBudget : b)));
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`);
@@ -1696,23 +2000,27 @@ export default function App() {
       .filter(Boolean)
       .join(' • ');
 
-    const newTx: Transaction = stripUndefined({
-      id: txId,
-      userId: firebaseUser.uid,
-      title: `Cuota #${targetQuota.quotaNumber} - ${targetLoan.name || targetLoan.category}`.slice(0, 200),
-      amount: amt,
-      type: 'expense',
-      category: (targetLoan.category || targetLoan.name || 'Debt Payment').slice(0, 50),
-      date: todayIso,
-      notes: noteDetails.slice(0, 500),
-      budgetId: isTransfer && sourceBudgetId ? sourceBudgetId.slice(0, 50) : targetLoan.id.slice(0, 50),
-      ...(isTransfer ? { transferToBudgetId: targetLoan.id.slice(0, 50) } : {}),
-      isTransfer,
-      isLoanPayment: true,
-      loanPrincipalPaid: principalPaid,
-      loanInterestPaid: interestPaid,
-      paidQuotaIds: [quotaId]
-    });
+    const newTx: Transaction = attachTxSharingMeta(
+      {
+        id: txId,
+        userId: firebaseUser.uid,
+        title: `Cuota #${targetQuota.quotaNumber} - ${targetLoan.name || targetLoan.category}`.slice(0, 200),
+        amount: amt,
+        type: 'expense',
+        category: (targetLoan.category || targetLoan.name || 'Debt Payment').slice(0, 50),
+        date: todayIso,
+        notes: noteDetails.slice(0, 500),
+        budgetId: isTransfer && sourceBudgetId ? sourceBudgetId.slice(0, 50) : targetLoan.id.slice(0, 50),
+        ...(isTransfer ? { transferToBudgetId: targetLoan.id.slice(0, 50) } : {}),
+        isTransfer,
+        isLoanPayment: true,
+        loanPrincipalPaid: principalPaid,
+        loanInterestPaid: interestPaid,
+        paidQuotaIds: [quotaId]
+      },
+      budgets,
+      true
+    );
 
     const updatedLoan: Budget = stripUndefined({
       ...targetLoan,
@@ -1734,7 +2042,15 @@ export default function App() {
     try {
       await setDoc(doc(db, 'transactions', txId), stripUndefined(newTx));
       for (const tb of touchedBudgets) {
-        await setDoc(doc(db, 'budgets', tb.id), tb);
+        await updateDoc(
+          doc(db, 'budgets', tb.id),
+          stripUndefined({
+            actualUsedAmount: tb.actualUsedAmount,
+            accountBalance: tb.accountBalance,
+            openingBalance: tb.openingBalance,
+            loanQuotas: tb.loanQuotas
+          })
+        );
       }
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `transactions/${txId}`);
@@ -1783,7 +2099,12 @@ export default function App() {
       limit: nextMonthlyQuota > 0 ? nextMonthlyQuota : target.limit
     });
     try {
-      await setDoc(doc(db, 'budgets', budgetId), updatedBudget);
+      await updateDoc(doc(db, 'budgets', budgetId), {
+        loanQuotas: nextQuotas,
+        loanTermMonths: nextQuotas.length,
+        monthlyQuota: nextMonthlyQuota,
+        limit: nextMonthlyQuota > 0 ? nextMonthlyQuota : target.limit
+      });
       setBudgets(prev => prev.map(b => (b.id === budgetId ? updatedBudget : b)));
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`);
@@ -1802,7 +2123,10 @@ export default function App() {
       loanTermMonths: filtered.length
     });
     try {
-      await setDoc(doc(db, 'budgets', budgetId), updatedBudget);
+      await updateDoc(doc(db, 'budgets', budgetId), {
+        loanQuotas: filtered,
+        loanTermMonths: filtered.length
+      });
       setBudgets(prev => prev.map(b => (b.id === budgetId ? updatedBudget : b)));
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`);
@@ -1827,16 +2151,24 @@ export default function App() {
       existingQuotas: target.loanQuotas
     });
 
+    const resolvedStartDate = (target.loanStartDate || new Date().toISOString().split('T')[0]).slice(0, 20);
+    const resolvedLimit = generated.monthlyQuota > 0 ? generated.monthlyQuota : target.limit;
     const updatedBudget: Budget = stripUndefined({
       ...target,
       loanTermMonths: term,
-      loanStartDate: (target.loanStartDate || new Date().toISOString().split('T')[0]).slice(0, 20),
+      loanStartDate: resolvedStartDate,
       monthlyQuota: generated.monthlyQuota,
-      limit: generated.monthlyQuota > 0 ? generated.monthlyQuota : target.limit,
+      limit: resolvedLimit,
       loanQuotas: generated.quotas
     });
     try {
-      await setDoc(doc(db, 'budgets', budgetId), updatedBudget);
+      await updateDoc(doc(db, 'budgets', budgetId), {
+        loanTermMonths: term,
+        loanStartDate: resolvedStartDate,
+        monthlyQuota: generated.monthlyQuota,
+        limit: resolvedLimit,
+        loanQuotas: generated.quotas
+      });
       setBudgets(prev => prev.map(b => (b.id === budgetId ? updatedBudget : b)));
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`);
@@ -1899,18 +2231,22 @@ export default function App() {
     }
 
     const id = `tx_od_${Date.now()}`;
-    const newTx: Transaction = stripUndefined({
-      id,
-      userId: firebaseUser.uid,
-      title: 'Cargo por Sobregiro / Overdraft',
-      amount: cleanAmount,
-      type: 'expense',
-      category: 'Bank Fees',
-      date: txDate.slice(0, 20),
-      notes: 'Cargo por sobregiro ya reflejado en el balance usado de la tarjeta.',
-      budgetId: target.id.slice(0, 50),
-      statementCycle: resolvedCycleKey.slice(0, 20)
-    });
+    const newTx: Transaction = attachTxSharingMeta(
+      {
+        id,
+        userId: firebaseUser.uid,
+        title: 'Cargo por Sobregiro / Overdraft',
+        amount: cleanAmount,
+        type: 'expense',
+        category: 'Bank Fees',
+        date: txDate.slice(0, 20),
+        notes: 'Cargo por sobregiro ya reflejado en el balance usado de la tarjeta.',
+        budgetId: target.id.slice(0, 50),
+        statementCycle: resolvedCycleKey.slice(0, 20)
+      },
+      budgetsRef.current,
+      true
+    );
 
     try {
       await setDoc(doc(db, 'transactions', id), newTx);
@@ -1933,6 +2269,12 @@ export default function App() {
   };
 
   const handleDeleteBudget = async (id: string) => {
+    if (!firebaseUser) return;
+    const target = budgetsRef.current.find(b => b.id === id);
+    if (target && !isBudgetOwnedByUser(target, firebaseUser.uid, firebaseUser.email)) {
+      await handleLeaveSharedBudget(id);
+      return;
+    }
     try {
       await deleteDoc(doc(db, 'budgets', id));
       const remaining = budgetsRef.current
@@ -1959,18 +2301,22 @@ export default function App() {
         // ignore
       }
     }
+    const ownedWithOrder = orderedBudgets
+      .map((b, idx) => ({ b, idx }))
+      .filter(({ b }) => isBudgetOwnedByUser(b, firebaseUser?.uid, firebaseUser?.email));
+    if (ownedWithOrder.length === 0) return;
+
     try {
       const batch = writeBatch(db);
-      orderedBudgets.forEach((b, idx) => {
+      ownedWithOrder.forEach(({ b, idx }) => {
         batch.update(doc(db, 'budgets', b.id), { order: idx });
       });
       await batch.commit();
     } catch (err) {
       console.warn('Batch budget order update failed, falling back to individual updates:', err);
-      for (let i = 0; i < orderedBudgets.length; i++) {
-        const b = orderedBudgets[i];
+      for (const { b, idx } of ownedWithOrder) {
         try {
-          await updateDoc(doc(db, 'budgets', b.id), { order: i });
+          await updateDoc(doc(db, 'budgets', b.id), { order: idx });
         } catch (innerErr) {
           console.error('Failed to update budget order for', b.id, innerErr);
         }
@@ -2013,7 +2359,7 @@ export default function App() {
       installments: nextInstallments
     });
     try {
-      await setDoc(doc(db, 'budgets', budgetId), updatedBudget);
+      await updateDoc(doc(db, 'budgets', budgetId), { installments: nextInstallments });
       setBudgets(prev => prev.map(b => (b.id === budgetId ? updatedBudget : b)));
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`);
@@ -2332,9 +2678,12 @@ export default function App() {
               allTransactions={transactions}
               currencySymbol={currencySymbol}
               selectedMonth={globalSelectedMonth}
+              currentUserUid={firebaseUser?.uid}
+              currentUserEmail={currentUserProfile?.email || firebaseUser?.email || ''}
               onOpenAddBudget={() => setIsAddBudgetOpen(true)}
               onOpenEditBudget={setEditingBudget}
               onDeleteBudget={handleDeleteBudget}
+              onLeaveSharedBudget={handleLeaveSharedBudget}
               onToggleItemPaid={handleToggleBudgetItemPaid}
               onOpenRecordPayment={handleOpenRecordPayment}
               onOpenTransfer={handleOpenTransfer}
@@ -2410,23 +2759,27 @@ export default function App() {
         onSave={async (txData) => {
           if (!firebaseUser) return;
           const id = 'tx_' + Date.now();
-          const newTx: Transaction = stripUndefined({
-            id,
-            userId: firebaseUser.uid,
-            title: txData.title.slice(0, 200),
-            amount: Math.abs(Number(txData.amount) || 0),
-            type: txData.type,
-            category: (txData.category || 'Other').slice(0, 50),
-            date: (txData.date || new Date().toISOString().split('T')[0]).slice(0, 20),
-            notes: (txData.notes || '').slice(0, 500),
-            ...(txData.budgetId ? { budgetId: txData.budgetId.slice(0, 50) } : {}),
-            ...(txData.statementCycle ? { statementCycle: txData.statementCycle.slice(0, 20) } : {}),
-            ...(txData.alreadyIncludedInAnchor ? { alreadyIncludedInAnchor: true } : {}),
-            isLoanPayment: Boolean(txData.isLoanPayment)
-          });
           const latestBudgets = await ensureBudgetsForCategories(
-            { [newTx.category]: newTx.type === 'expense' ? newTx.amount : 0 },
+            { [(txData.category || 'Other').slice(0, 50)]: txData.type === 'expense' ? Math.abs(Number(txData.amount) || 0) : 0 },
             budgets
+          );
+          const newTx: Transaction = attachTxSharingMeta(
+            {
+              id,
+              userId: firebaseUser.uid,
+              title: txData.title.slice(0, 200),
+              amount: Math.abs(Number(txData.amount) || 0),
+              type: txData.type,
+              category: (txData.category || 'Other').slice(0, 50),
+              date: (txData.date || new Date().toISOString().split('T')[0]).slice(0, 20),
+              notes: (txData.notes || '').slice(0, 500),
+              ...(txData.budgetId ? { budgetId: txData.budgetId.slice(0, 50) } : {}),
+              ...(txData.statementCycle ? { statementCycle: txData.statementCycle.slice(0, 20) } : {}),
+              ...(txData.alreadyIncludedInAnchor ? { alreadyIncludedInAnchor: true } : {}),
+              isLoanPayment: Boolean(txData.isLoanPayment)
+            },
+            latestBudgets,
+            true
           );
           const { enrichedTx, nextBudgets, touchedIds } = applySingleTxInMemory(newTx, latestBudgets);
           try {
@@ -2461,38 +2814,46 @@ export default function App() {
             updated.isLoanPayment ||
             (isTransferTx && targetBudget && (targetBudget.accountType === 'loan' || targetBudget.accountType === 'credit_card'))
           );
-          const updatedTx: Transaction = stripUndefined({
-            ...editingTx,
-            ...updated,
-            id: txId,
-            userId: editingTx.userId || firebaseUser.uid,
-            title: (updated.title || editingTx.title).slice(0, 200),
-            amount: updated.amount !== undefined ? Math.abs(Number(updated.amount) || 0) : editingTx.amount,
-            type: isTransferTx ? 'expense' : (updated.type || editingTx.type),
-            category: (updated.category || (isTransferTx ? (isDebtPay ? 'Debt Payment' : 'Transfer') : editingTx.category)).slice(0, 50),
-            date: (updated.date || editingTx.date).slice(0, 20),
-            notes: (updated.notes !== undefined ? updated.notes : editingTx.notes || '').slice(0, 500),
-            budgetId: updated.budgetId ? updated.budgetId.slice(0, 50) : undefined,
-            isLoanPayment: isDebtPay,
-            isTransfer: isTransferTx,
-            transferToBudgetId: isTransferTx && updated.transferToBudgetId ? updated.transferToBudgetId.slice(0, 50) : undefined,
-            statementCycle:
-              updated.statementCycle !== undefined
-                ? updated.statementCycle
-                  ? updated.statementCycle.slice(0, 20)
-                  : undefined
-                : editingTx.statementCycle,
-            alreadyIncludedInAnchor:
-              updated.alreadyIncludedInAnchor !== undefined
-                ? Boolean(updated.alreadyIncludedInAnchor)
-                : editingTx.alreadyIncludedInAnchor
-          });
+          const nextCat = (updated.category || (isTransferTx ? (isDebtPay ? 'Debt Payment' : 'Transfer') : editingTx.category)).slice(0, 50);
+          const nextAmt = updated.amount !== undefined ? Math.abs(Number(updated.amount) || 0) : editingTx.amount;
+          const nextType = isTransferTx ? 'expense' : (updated.type || editingTx.type);
           const latestBudgets = isTransferTx
             ? budgets
             : await ensureBudgetsForCategories(
-                { [updatedTx.category]: updatedTx.type === 'expense' ? updatedTx.amount : 0 },
+                { [nextCat]: nextType === 'expense' ? nextAmt : 0 },
                 budgets
               );
+          const updatedTx: Transaction = attachTxSharingMeta(
+            {
+              ...editingTx,
+              ...updated,
+              id: txId,
+              userId: editingTx.userId || firebaseUser.uid,
+              title: (updated.title || editingTx.title).slice(0, 200),
+              amount: nextAmt,
+              type: nextType,
+              category: nextCat,
+              date: (updated.date || editingTx.date).slice(0, 20),
+              notes: (updated.notes !== undefined ? updated.notes : editingTx.notes || '').slice(0, 500),
+              budgetId: updated.budgetId ? updated.budgetId.slice(0, 50) : undefined,
+              isLoanPayment: isDebtPay,
+              isTransfer: isTransferTx,
+              transferToBudgetId: isTransferTx && updated.transferToBudgetId ? updated.transferToBudgetId.slice(0, 50) : undefined,
+              statementCycle:
+                updated.statementCycle !== undefined
+                  ? updated.statementCycle
+                    ? updated.statementCycle.slice(0, 20)
+                    : undefined
+                  : editingTx.statementCycle,
+              alreadyIncludedInAnchor:
+                updated.alreadyIncludedInAnchor !== undefined
+                  ? Boolean(updated.alreadyIncludedInAnchor)
+                  : editingTx.alreadyIncludedInAnchor
+            },
+            latestBudgets,
+            false,
+            Boolean(editingTx.sharedWithEmails && editingTx.sharedWithEmails.length > 0)
+          );
           const reverted = revertSingleTxInMemory(editingTx, latestBudgets, transactionsRef.current);
           const txsWithoutEditing = transactionsRef.current.filter(t => t.id !== editingTx.id);
           const applied = applySingleTxInMemory(updatedTx, reverted.nextBudgets, txsWithoutEditing);
@@ -2519,13 +2880,20 @@ export default function App() {
         availableCategories={availableCategories}
         currencySymbol={currencySymbol}
         colors={COLORS}
+        currentUserEmail={currentUserProfile?.email || firebaseUser?.email || ''}
         onSave={async (data) => {
           if (!firebaseUser) return;
           const id = 'b_' + Date.now();
           const catVal = data.category.trim().slice(0, 50);
+          const myEmail = normalizeEmail(currentUserProfile?.email || firebaseUser.email);
+          const myName = (currentUserProfile?.name || firebaseUser.displayName || myEmail || '').slice(0, 100);
+          const cleanSharedEmails = dedupeEmails(data.sharedWithEmails || [], 15).filter(e => e !== myEmail);
           const newBudget: Budget = stripUndefined({
             id,
             userId: firebaseUser.uid,
+            ...(myEmail ? { ownerEmail: myEmail } : {}),
+            ...(myName ? { ownerName: myName } : {}),
+            ...(cleanSharedEmails.length > 0 ? { sharedWithEmails: cleanSharedEmails } : {}),
             name: catVal,
             category: catVal,
             description: (data.description || '').trim().slice(0, 500),
@@ -2570,7 +2938,9 @@ export default function App() {
           try {
             await setDoc(doc(db, 'budgets', id), newBudget);
             setBudgets(prev => [
-              ...prev.filter(b => (b.category || b.name || '').toLowerCase() !== catVal.toLowerCase()),
+              ...prev.filter(
+                b => !(isBudgetOwnedByUser(b, firebaseUser.uid, myEmail) && (b.category || b.name || '').toLowerCase() === catVal.toLowerCase())
+              ),
               newBudget
             ]);
           } catch (err) {
@@ -2586,18 +2956,84 @@ export default function App() {
         availableCategories={availableCategories}
         currencySymbol={currencySymbol}
         colors={COLORS}
+        currentUserUid={firebaseUser?.uid}
+        currentUserEmail={currentUserProfile?.email || firebaseUser?.email || ''}
+        onLeaveSharedBudget={handleLeaveSharedBudget}
         onSave={async (budgetId, updated) => {
           if (!firebaseUser || !editingBudget) return;
+          const myEmail = normalizeEmail(currentUserProfile?.email || firebaseUser.email);
+          const isOwner = isBudgetOwnedByUser(editingBudget, firebaseUser.uid, myEmail);
+
+          if (!isOwner) {
+            // Collaborators may update balances, checklist items, loan quotas, or installments only
+            const nextType = editingBudget.accountType || 'standard';
+            const patch = stripUndefined({
+              ...(nextType === 'bank_account' || nextType === 'debit_account'
+                ? {
+                    accountBalance: updated.accountBalance ?? editingBudget.accountBalance ?? 0,
+                    openingBalance: updated.openingBalance ?? editingBudget.openingBalance ?? 0
+                  }
+                : {}),
+              ...(nextType === 'credit_card'
+                ? {
+                    actualUsedAmount: updated.actualUsedAmount ?? editingBudget.actualUsedAmount ?? 0,
+                    ...(updated.openingBalance !== undefined ? { openingBalance: updated.openingBalance } : {}),
+                    ...(updated.installments !== undefined ? { installments: updated.installments } : {})
+                  }
+                : {}),
+              ...(nextType === 'loan'
+                ? {
+                    actualUsedAmount: updated.actualUsedAmount ?? editingBudget.actualUsedAmount ?? 0,
+                    ...(updated.loanTermMonths !== undefined ? { loanTermMonths: updated.loanTermMonths } : {}),
+                    ...(updated.loanStartDate !== undefined ? { loanStartDate: updated.loanStartDate } : {}),
+                    ...(updated.monthlyQuota !== undefined ? { monthlyQuota: updated.monthlyQuota } : {}),
+                    ...(updated.limit !== undefined ? { limit: updated.limit } : {}),
+                    ...(updated.loanQuotas !== undefined ? { loanQuotas: updated.loanQuotas } : {})
+                  }
+                : {}),
+              ...(nextType === 'standard'
+                ? {
+                    items: updated.items ?? editingBudget.items ?? []
+                  }
+                : {})
+            });
+            const mergedCollabBudget: Budget = stripUndefined({ ...editingBudget, ...patch });
+            try {
+              if (Object.keys(patch).length > 0) {
+                await updateDoc(doc(db, 'budgets', budgetId), patch);
+              }
+              setBudgets(prev => prev.map(b => (b.id === budgetId ? mergedCollabBudget : b)));
+              setEditingBudget(null);
+            } catch (err) {
+              handleFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`);
+            }
+            return;
+          }
+
           const nextAccountType = updated.accountType || editingBudget.accountType || 'standard';
           const catVal = (updated.category || editingBudget.category).trim().slice(0, 50);
           const isLiquid = nextAccountType === 'bank_account' || nextAccountType === 'debit_account';
           const isCredit = nextAccountType === 'credit_card';
           const isLoan = nextAccountType === 'loan';
           const isStandard = !isLiquid && !isCredit && !isLoan;
+          const myName = (currentUserProfile?.name || firebaseUser.displayName || myEmail || '').slice(0, 100);
+          const nextSharedEmails =
+            updated.sharedWithEmails !== undefined
+              ? dedupeEmails(updated.sharedWithEmails, 15).filter(e => e !== myEmail)
+              : dedupeEmails(editingBudget.sharedWithEmails || [], 15).filter(e => e !== myEmail);
+          const hadPrevSharing = Boolean(editingBudget.sharedWithEmails && editingBudget.sharedWithEmails.length > 0);
+          const sharingChanged = !areStringArraysEqualSet(editingBudget.sharedWithEmails, nextSharedEmails);
 
           const updatedBudget: Budget = stripUndefined({
             id: budgetId,
             userId: editingBudget.userId,
+            ...(myEmail ? { ownerEmail: editingBudget.ownerEmail || myEmail } : {}),
+            ...(myName ? { ownerName: editingBudget.ownerName || myName } : {}),
+            ...(nextSharedEmails.length > 0
+              ? { sharedWithEmails: nextSharedEmails }
+              : hadPrevSharing
+              ? { sharedWithEmails: [] }
+              : {}),
             name: catVal,
             category: catVal,
             description: (updated.description !== undefined ? updated.description : editingBudget.description || '').slice(0, 500),
@@ -2663,7 +3099,11 @@ export default function App() {
 
           try {
             await setDoc(doc(db, 'budgets', budgetId), updatedBudget);
-            setBudgets(prev => prev.map(b => (b.id === budgetId ? updatedBudget : b)));
+            const nextBudgetsList = budgetsRef.current.map(b => (b.id === budgetId ? updatedBudget : b));
+            setBudgets(nextBudgetsList);
+            if (sharingChanged || nextSharedEmails.length > 0) {
+              await syncTransactionsForBudgetSharing(budgetId, nextBudgetsList);
+            }
             setEditingBudget(null);
           } catch (err) {
             handleFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`);

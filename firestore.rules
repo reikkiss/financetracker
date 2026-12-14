@@ -1,34 +1,333 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    // Global Safety Net: deny anything not explicitly permitted
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Helpers ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email is string &&
+        request.auth.token.email.size() > 0;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // Connectivity probe (read-only)
     match /test/connection {
-      allow read, write: if true;
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // --- Users (Strict PII Isolation) ---
+    function isValidUser(data) {
+      return data.keys().hasAll(['id', 'name', 'email', 'avatar', 'currency', 'monthlyBudget']) &&
+        data.keys().hasOnly(['id', 'name', 'email', 'avatar', 'currency', 'monthlyBudget', 'fxRateUsdToDop', 'pin']) &&
+        data.id is string && isValidId(data.id) &&
+        data.name is string && data.name.size() <= 100 &&
+        data.email is string && data.email.size() <= 100 &&
+        data.avatar is string && data.avatar.size() <= 10 &&
+        data.currency is string && data.currency.size() <= 5 &&
+        data.monthlyBudget is number &&
+        (!('fxRateUsdToDop' in data) || data.fxRateUsdToDop is number) &&
+        (!('pin' in data) || (data.pin is string && data.pin.size() <= 10));
     }
 
     match /users/{userId} {
-      allow read, write: if request.auth != null && (request.auth.uid == userId || request.auth.token.email == userId);
+      allow list: if false;
+      allow get: if isSignedIn() && isVerifiedEmail() && isValidId(userId) && request.auth.uid == userId;
+      allow create: if isSignedIn() && isVerifiedEmail() && isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidUser(incoming()) &&
+        incoming().id == request.auth.uid;
+      allow update: if isSignedIn() && isVerifiedEmail() && isValidId(userId) &&
+        isValidUser(incoming()) &&
+        request.auth.uid == userId &&
+        incoming().id == existing().id &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'email', 'avatar', 'currency', 'monthlyBudget', 'fxRateUsdToDop', 'pin'
+        ]);
+      allow delete: if isSignedIn() && isVerifiedEmail() && isValidId(userId) && request.auth.uid == userId;
     }
 
-    match /transactions/{txId} {
-      allow read: if request.auth != null && (resource == null || !('userId' in resource.data) || resource.data.userId == request.auth.uid || resource.data.userId == request.auth.token.email);
-      allow create: if request.auth != null && (request.resource.data.userId == request.auth.uid || request.resource.data.userId == request.auth.token.email);
-      allow update: if request.auth != null && (resource == null || !('userId' in resource.data) || resource.data.userId == request.auth.uid || resource.data.userId == request.auth.token.email);
-      allow delete: if request.auth != null && (resource == null || !('userId' in resource.data) || resource.data.userId == request.auth.uid || resource.data.userId == request.auth.token.email);
+    // --- Budgets & Shared Accounts ---
+    function isBudgetOwner() {
+      return existing().userId == request.auth.uid ||
+        (isVerifiedEmail() && existing().userId == request.auth.token.email);
+    }
+
+    function isBudgetCollaborator() {
+      return isVerifiedEmail() &&
+        ('sharedWithEmails' in existing()) &&
+        existing().sharedWithEmails is list &&
+        request.auth.token.email.lower() in existing().sharedWithEmails;
+    }
+
+    function isValidBudget(data) {
+      return data.keys().hasAll(['id', 'userId', 'name', 'category', 'limit', 'color']) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'ownerEmail', 'ownerName', 'sharedWithEmails',
+          'name', 'category', 'description', 'limit', 'color', 'accountType',
+          'apr', 'creditLimit', 'overdraftPercentage', 'actualUsedAmount',
+          'softCap', 'softCapUsd', 'installments', 'extraExpenses', 'items',
+          'loanTermMonths', 'loanStartDate', 'loanCalcMethod', 'loanRatePeriod',
+          'monthlyQuota', 'loanQuotas', 'accountBalance', 'openingBalance',
+          'balanceAnchorDate', 'cutoffDate', 'dueDate', 'trackingStartCycle', 'order'
+        ]) &&
+        data.id is string && isValidId(data.id) &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        (!('ownerEmail' in data) || (data.ownerEmail is string && data.ownerEmail.size() <= 100)) &&
+        (!('ownerName' in data) || (data.ownerName is string && data.ownerName.size() <= 100)) &&
+        (!('sharedWithEmails' in data) || (
+          data.sharedWithEmails is list &&
+          data.sharedWithEmails.size() <= 15 &&
+          (data.sharedWithEmails.size() == 0 || (data.sharedWithEmails[0] is string && data.sharedWithEmails[0].size() <= 100))
+        )) &&
+        data.name is string && data.name.size() <= 100 &&
+        data.category is string && data.category.size() <= 50 &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 500)) &&
+        data.limit is number &&
+        data.color is string && data.color.size() <= 20 &&
+        (!('accountType' in data) || (
+          data.accountType is string &&
+          data.accountType.size() <= 30 &&
+          data.accountType in ['standard', 'credit_card', 'loan', 'bank_account', 'debit_account']
+        )) &&
+        (!('apr' in data) || data.apr is number) &&
+        (!('creditLimit' in data) || data.creditLimit is number) &&
+        (!('overdraftPercentage' in data) || data.overdraftPercentage is number) &&
+        (!('actualUsedAmount' in data) || data.actualUsedAmount is number) &&
+        (!('softCap' in data) || data.softCap is number) &&
+        (!('softCapUsd' in data) || data.softCapUsd is number) &&
+        (!('installments' in data) || (
+          data.installments is list &&
+          data.installments.size() <= 100 &&
+          (data.installments.size() == 0 || data.installments[0] is map)
+        )) &&
+        (!('extraExpenses' in data) || data.extraExpenses is number) &&
+        (!('items' in data) || (
+          data.items is list &&
+          data.items.size() <= 200 &&
+          (data.items.size() == 0 || data.items[0] is map)
+        )) &&
+        (!('loanTermMonths' in data) || data.loanTermMonths is number) &&
+        (!('loanStartDate' in data) || (data.loanStartDate is string && data.loanStartDate.size() <= 20)) &&
+        (!('loanCalcMethod' in data) || (data.loanCalcMethod is string && data.loanCalcMethod.size() <= 20)) &&
+        (!('loanRatePeriod' in data) || (data.loanRatePeriod is string && data.loanRatePeriod.size() <= 20)) &&
+        (!('monthlyQuota' in data) || data.monthlyQuota is number) &&
+        (!('loanQuotas' in data) || (
+          data.loanQuotas is list &&
+          data.loanQuotas.size() <= 600 &&
+          (data.loanQuotas.size() == 0 || data.loanQuotas[0] is map)
+        )) &&
+        (!('accountBalance' in data) || data.accountBalance is number) &&
+        (!('openingBalance' in data) || data.openingBalance is number) &&
+        (!('balanceAnchorDate' in data) || (data.balanceAnchorDate is string && data.balanceAnchorDate.size() <= 20)) &&
+        (!('cutoffDate' in data) || (data.cutoffDate is string && data.cutoffDate.size() <= 40)) &&
+        (!('dueDate' in data) || (data.dueDate is string && data.dueDate.size() <= 40)) &&
+        (!('trackingStartCycle' in data) || (data.trackingStartCycle is string && data.trackingStartCycle.size() <= 20)) &&
+        (!('order' in data) || data.order is number);
     }
 
     match /budgets/{budgetId} {
-      allow read: if request.auth != null && (resource == null || !('userId' in resource.data) || resource.data.userId == request.auth.uid || resource.data.userId == request.auth.token.email);
-      allow create: if request.auth != null && (request.resource.data.userId == request.auth.uid || request.resource.data.userId == request.auth.token.email);
-      allow update: if request.auth != null && (resource == null || !('userId' in resource.data) || resource.data.userId == request.auth.uid || resource.data.userId == request.auth.token.email);
-      allow delete: if request.auth != null && (resource == null || !('userId' in resource.data) || resource.data.userId == request.auth.uid || resource.data.userId == request.auth.token.email);
+      allow list: if isSignedIn() && (isBudgetOwner() || isBudgetCollaborator());
+      allow get: if isSignedIn() && isValidId(budgetId) && (isBudgetOwner() || isBudgetCollaborator());
+      allow create: if isSignedIn() && isVerifiedEmail() && isValidId(budgetId) &&
+        isValidBudget(incoming()) &&
+        incoming().id == budgetId &&
+        incoming().userId == request.auth.uid;
+      allow update: if isSignedIn() && isVerifiedEmail() && isValidId(budgetId) &&
+        isValidBudget(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().userId == existing().userId && (
+          // Action 1: Owner full account/sharing update
+          (isBudgetOwner() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'ownerEmail', 'ownerName', 'sharedWithEmails',
+            'name', 'category', 'description', 'limit', 'color', 'accountType',
+            'apr', 'creditLimit', 'overdraftPercentage', 'actualUsedAmount',
+            'softCap', 'softCapUsd', 'installments', 'extraExpenses', 'items',
+            'loanTermMonths', 'loanStartDate', 'loanCalcMethod', 'loanRatePeriod',
+            'monthlyQuota', 'loanQuotas', 'accountBalance', 'openingBalance',
+            'balanceAnchorDate', 'cutoffDate', 'dueDate', 'trackingStartCycle', 'order'
+          ])) ||
+          // Action 2: Collaborator balance / checklist / quota / installment sync
+          (isBudgetCollaborator() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'actualUsedAmount', 'accountBalance', 'openingBalance',
+            'loanQuotas', 'items', 'installments',
+            'loanTermMonths', 'monthlyQuota', 'limit', 'loanStartDate'
+          ])) ||
+          // Action 3: Collaborator removes only their own email to leave shared account
+          (isBudgetCollaborator() &&
+            ('sharedWithEmails' in incoming()) &&
+            !(request.auth.token.email.lower() in incoming().sharedWithEmails) &&
+            incoming().sharedWithEmails.size() == existing().sharedWithEmails.size() - 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['sharedWithEmails']))
+        );
+      allow delete: if isSignedIn() && isVerifiedEmail() && isValidId(budgetId) && isBudgetOwner();
+    }
+
+    // --- Transactions (Owner + Shared Account Collaborators) ---
+    function isTxOwner() {
+      return existing().userId == request.auth.uid ||
+        (isVerifiedEmail() && existing().userId == request.auth.token.email);
+    }
+
+    function isTxShared() {
+      return isVerifiedEmail() &&
+        ('sharedWithEmails' in existing()) &&
+        existing().sharedWithEmails is list &&
+        request.auth.token.email.lower() in existing().sharedWithEmails;
+    }
+
+    function canAccessBudget(bId) {
+      return isValidId(bId) &&
+        exists(/databases/$(database)/documents/budgets/$(bId)) && (
+          get(/databases/$(database)/documents/budgets/$(bId)).data.userId == request.auth.uid ||
+          (isVerifiedEmail() &&
+            ('sharedWithEmails' in get(/databases/$(database)/documents/budgets/$(bId)).data) &&
+            get(/databases/$(database)/documents/budgets/$(bId)).data.sharedWithEmails is list &&
+            request.auth.token.email.lower() in get(/databases/$(database)/documents/budgets/$(bId)).data.sharedWithEmails)
+        );
+    }
+
+    function isValidTransaction(data) {
+      return data.keys().hasAll(['id', 'userId', 'title', 'amount', 'type', 'category', 'date']) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'createdByUserId', 'createdByEmail', 'createdByName', 'sharedWithEmails',
+          'title', 'amount', 'type', 'category', 'date', 'notes', 'budgetId',
+          'isLoanPayment', 'loanPrincipalPaid', 'loanInterestPaid', 'paidQuotaIds',
+          'isTransfer', 'transferToBudgetId', 'statementCycle', 'alreadyIncludedInAnchor'
+        ]) &&
+        data.id is string && isValidId(data.id) &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        (!('createdByUserId' in data) || (data.createdByUserId is string && data.createdByUserId.size() <= 128)) &&
+        (!('createdByEmail' in data) || (data.createdByEmail is string && data.createdByEmail.size() <= 100)) &&
+        (!('createdByName' in data) || (data.createdByName is string && data.createdByName.size() <= 100)) &&
+        (!('sharedWithEmails' in data) || (
+          data.sharedWithEmails is list &&
+          data.sharedWithEmails.size() <= 16 &&
+          (data.sharedWithEmails.size() == 0 || (data.sharedWithEmails[0] is string && data.sharedWithEmails[0].size() <= 100))
+        )) &&
+        data.title is string && data.title.size() <= 200 &&
+        data.amount is number &&
+        data.type is string && data.type.size() <= 20 && data.type in ['income', 'expense'] &&
+        data.category is string && data.category.size() <= 50 &&
+        data.date is string && data.date.size() <= 20 &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+        (!('budgetId' in data) || (data.budgetId is string && isValidId(data.budgetId) && data.budgetId.size() <= 50)) &&
+        (!('isLoanPayment' in data) || data.isLoanPayment is bool) &&
+        (!('loanPrincipalPaid' in data) || data.loanPrincipalPaid is number) &&
+        (!('loanInterestPaid' in data) || data.loanInterestPaid is number) &&
+        (!('paidQuotaIds' in data) || (
+          data.paidQuotaIds is list &&
+          data.paidQuotaIds.size() <= 600 &&
+          (data.paidQuotaIds.size() == 0 || (data.paidQuotaIds[0] is string && data.paidQuotaIds[0].size() <= 64))
+        )) &&
+        (!('isTransfer' in data) || data.isTransfer is bool) &&
+        (!('transferToBudgetId' in data) || (data.transferToBudgetId is string && isValidId(data.transferToBudgetId) && data.transferToBudgetId.size() <= 50)) &&
+        (!('statementCycle' in data) || (data.statementCycle is string && data.statementCycle.size() <= 20)) &&
+        (!('alreadyIncludedInAnchor' in data) || data.alreadyIncludedInAnchor is bool);
+    }
+
+    match /transactions/{txId} {
+      allow list: if isSignedIn() && (isTxOwner() || isTxShared());
+      allow get: if isSignedIn() && isValidId(txId) && (isTxOwner() || isTxShared());
+      allow create: if isSignedIn() && isVerifiedEmail() && isValidId(txId) &&
+        isValidTransaction(incoming()) &&
+        incoming().id == txId &&
+        incoming().userId == request.auth.uid &&
+        (!('createdByUserId' in incoming()) || incoming().createdByUserId == request.auth.uid) &&
+        (!('budgetId' in incoming()) || canAccessBudget(incoming().budgetId)) &&
+        (!('transferToBudgetId' in incoming()) || canAccessBudget(incoming().transferToBudgetId));
+      allow update: if isSignedIn() && isVerifiedEmail() && isValidId(txId) &&
+        isValidTransaction(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().userId == existing().userId && (
+          // Action 1: Transaction creator or shared member updates fields or syncs sharing list
+          ((isTxOwner() || isTxShared()) &&
+            (!('budgetId' in incoming()) || canAccessBudget(incoming().budgetId)) &&
+            (!('transferToBudgetId' in incoming()) || canAccessBudget(incoming().transferToBudgetId)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'sharedWithEmails', 'title', 'amount', 'type', 'category', 'date', 'notes', 'budgetId',
+              'isLoanPayment', 'loanPrincipalPaid', 'loanInterestPaid', 'paidQuotaIds',
+              'isTransfer', 'transferToBudgetId', 'statementCycle', 'alreadyIncludedInAnchor'
+            ])) ||
+          // Action 2: Shared member removes only their own email when leaving a shared account
+          (isTxShared() &&
+            ('sharedWithEmails' in incoming()) &&
+            !(request.auth.token.email.lower() in incoming().sharedWithEmails) &&
+            incoming().sharedWithEmails.size() == existing().sharedWithEmails.size() - 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['sharedWithEmails']))
+        );
+      allow delete: if isSignedIn() && isVerifiedEmail() && isValidId(txId) && (isTxOwner() || isTxShared());
+    }
+
+    // --- Secondary Collections (Strict Owner Isolation) ---
+    function isValidGoal(data) {
+      return data.keys().hasAll(['id', 'userId', 'title', 'target', 'current']) &&
+        data.keys().hasOnly(['id', 'userId', 'title', 'target', 'current', 'deadline', 'color']) &&
+        data.id is string && isValidId(data.id) &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.title is string && data.title.size() <= 100 &&
+        data.target is number &&
+        data.current is number &&
+        (!('deadline' in data) || (data.deadline is string && data.deadline.size() <= 20)) &&
+        (!('color' in data) || (data.color is string && data.color.size() <= 20));
     }
 
     match /goals/{goalId} {
-      allow read, write: if request.auth != null;
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || (isVerifiedEmail() && resource.data.userId == request.auth.token.email));
+      allow get: if isSignedIn() && isValidId(goalId) && (existing().userId == request.auth.uid || (isVerifiedEmail() && existing().userId == request.auth.token.email));
+      allow create: if isSignedIn() && isVerifiedEmail() && isValidId(goalId) && isValidGoal(incoming()) && incoming().id == goalId && incoming().userId == request.auth.uid;
+      allow update: if isSignedIn() && isVerifiedEmail() && isValidId(goalId) && isValidGoal(incoming()) &&
+        incoming().id == existing().id && incoming().userId == existing().userId &&
+        (existing().userId == request.auth.uid || existing().userId == request.auth.token.email) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'target', 'current', 'deadline', 'color']);
+      allow delete: if isSignedIn() && isVerifiedEmail() && isValidId(goalId) &&
+        (existing().userId == request.auth.uid || existing().userId == request.auth.token.email);
+    }
+
+    function isValidInvestment(data) {
+      return data.keys().hasAll(['id', 'userId', 'name', 'symbol', 'shares', 'purchasePrice', 'currentPrice', 'type']) &&
+        data.keys().hasOnly(['id', 'userId', 'name', 'symbol', 'shares', 'purchasePrice', 'currentPrice', 'type']) &&
+        data.id is string && isValidId(data.id) &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.name is string && data.name.size() <= 100 &&
+        data.symbol is string && data.symbol.size() <= 20 &&
+        data.shares is number &&
+        data.purchasePrice is number &&
+        data.currentPrice is number &&
+        data.type is string && data.type.size() <= 30;
     }
 
     match /investments/{invId} {
-      allow read, write: if request.auth != null;
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || (isVerifiedEmail() && resource.data.userId == request.auth.token.email));
+      allow get: if isSignedIn() && isValidId(invId) && (existing().userId == request.auth.uid || (isVerifiedEmail() && existing().userId == request.auth.token.email));
+      allow create: if isSignedIn() && isVerifiedEmail() && isValidId(invId) && isValidInvestment(incoming()) && incoming().id == invId && incoming().userId == request.auth.uid;
+      allow update: if isSignedIn() && isVerifiedEmail() && isValidId(invId) && isValidInvestment(incoming()) &&
+        incoming().id == existing().id && incoming().userId == existing().userId &&
+        (existing().userId == request.auth.uid || existing().userId == request.auth.token.email) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'symbol', 'shares', 'purchasePrice', 'currentPrice', 'type']);
+      allow delete: if isSignedIn() && isVerifiedEmail() && isValidId(invId) &&
+        (existing().userId == request.auth.uid || existing().userId == request.auth.token.email);
     }
   }
 }

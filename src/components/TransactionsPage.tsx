@@ -364,7 +364,7 @@ export default function TransactionsPage({
               <option value="All" className="bg-white dark:bg-[#17171A]">All Accounts &amp; Cards</option>
               {budgets.map(b => (
                 <option key={b.id} value={b.id} className="bg-white dark:bg-[#17171A]">
-                  {b.name || b.category}
+                  {b.name || b.category}{b.sharedWithEmails && b.sharedWithEmails.length > 0 ? ' · Shared' : ''}
                 </option>
               ))}
             </select>
@@ -599,6 +599,14 @@ export default function TransactionsPage({
                         {txCycleKey && (
                           <span className="text-[10px] text-[#6B7280] dark:text-[#8C8E96] tabular-nums">
                             · {isCardPay ? `Aplica Ciclo ${txCycleKey}` : `Ciclo ${txCycleKey}`}
+                          </span>
+                        )}
+                        {t.sharedWithEmails && t.sharedWithEmails.length > 0 && (
+                          <span
+                            className="text-[10px] font-semibold text-[#0071E3] dark:text-[#B9CEE8]"
+                            title={`Shared with ${t.sharedWithEmails.join(', ')}`}
+                          >
+                            · Shared{t.createdByName ? ` (${t.createdByName})` : t.createdByEmail ? ` (${t.createdByEmail})` : ''}
                           </span>
                         )}
                         {onOpenLinkTransfer && pairByTxId.has(t.id) && (

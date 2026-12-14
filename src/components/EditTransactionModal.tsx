@@ -264,7 +264,7 @@ export default function EditTransactionModal({
                 <option value="" className="bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white">None (Match by Category only)</option>
                 {budgets.map(b => (
                   <option key={b.id} value={b.id} className="bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white">
-                    {b.name || b.category} {getAccountTypeLabel(b.accountType)}
+                    {b.name || b.category} {getAccountTypeLabel(b.accountType)}{b.sharedWithEmails && b.sharedWithEmails.length > 0 ? ' · Shared' : ''}
                   </option>
                 ))}
               </select>
@@ -332,7 +332,7 @@ export default function EditTransactionModal({
                         .filter(b => b.id !== budgetId)
                         .map(b => (
                           <option key={b.id} value={b.id} className="bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white">
-                            {b.name || b.category} {getAccountTypeLabel(b.accountType)}
+                            {b.name || b.category} {getAccountTypeLabel(b.accountType)}{b.sharedWithEmails && b.sharedWithEmails.length > 0 ? ' · Shared' : ''}
                           </option>
                         ))}
                     </select>

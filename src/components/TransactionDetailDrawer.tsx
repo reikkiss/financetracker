@@ -6,7 +6,8 @@ import {
   Tag,
   CheckCircle2,
   ArrowRightLeft,
-  Link2
+  Link2,
+  Users
 } from 'lucide-react';
 import { Transaction } from '../App';
 import { Budget } from './BudgetsPage';
@@ -187,6 +188,27 @@ export default function TransactionDetailDrawer({
                   <span className="font-semibold text-[#D70015] dark:text-[#FF3B30]">
                     Real Outflow Expense (Debt Service)
                   </span>
+                </div>
+              </>
+            )}
+
+            {tx.sharedWithEmails && tx.sharedWithEmails.length > 0 && (
+              <>
+                <div className="h-[0.5px] bg-black/[0.06] dark:bg-white/10" />
+                <div className="flex items-start justify-between text-xs gap-2">
+                  <span className="text-[#86868B] flex items-center gap-1.5 shrink-0">
+                    <Users className="w-3.5 h-3.5 text-[#0071E3] dark:text-[#B9CEE8]" /> Shared Access
+                  </span>
+                  <div className="text-right">
+                    {(tx.createdByName || tx.createdByEmail) && (
+                      <span className="font-medium text-[#1D1D1F] dark:text-white block">
+                        Recorded by {tx.createdByName || tx.createdByEmail}
+                      </span>
+                    )}
+                    <span className="text-[11px] text-[#86868B] block break-all">
+                      {tx.sharedWithEmails.join(', ')}
+                    </span>
+                  </div>
                 </div>
               </>
             )}

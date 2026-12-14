@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, Wallet, Building2, CreditCard, Landmark, Plus, Trash2 } from 'lucide-react';
+import { X, Wallet, Building2, CreditCard, Landmark, Plus, Trash2, Users } from 'lucide-react';
 import { BudgetItem } from './BudgetsPage';
 import {
   LoanQuota,
@@ -12,7 +12,10 @@ import {
   getActiveCreditCardCycleKey,
   getCreditCardCycleForMonth,
   formatShortIsoDate,
-  getTodayIsoLocal
+  getTodayIsoLocal,
+  normalizeEmail,
+  isValidEmailAddress,
+  dedupeEmails
 } from '../utils/financeMath';
 
 interface AddBudgetModalProps {
@@ -21,6 +24,7 @@ interface AddBudgetModalProps {
   availableCategories: string[];
   currencySymbol: string;
   colors?: string[];
+  currentUserEmail?: string;
   onSave: (data: {
     category: string;
     description: string;
@@ -46,6 +50,7 @@ interface AddBudgetModalProps {
     softCap?: number;
     softCapUsd?: number;
     installments?: CardInstallment[];
+    sharedWithEmails?: string[];
   }) => Promise<void>;
 }
 
@@ -57,6 +62,7 @@ export default function AddBudgetModal({
   availableCategories,
   currencySymbol,
   colors = DEFAULT_COLORS,
+  currentUserEmail = '',
   onSave
 }: AddBudgetModalProps) {
   const [accountType, setAccountType] = useState<'standard' | 'credit_card' | 'loan' | 'bank_account' | 'debit_account'>('standard');
@@ -91,9 +97,37 @@ export default function AddBudgetModal({
   const [itemName, setItemName] = useState('');
   const [itemAmount, setItemAmount] = useState('');
   const [color, setColor] = useState(colors[0] || '#10b981');
+  const [sharedWithEmails, setSharedWithEmails] = useState<string[]>([]);
+  const [shareEmailInput, setShareEmailInput] = useState('');
+  const [shareEmailError, setShareEmailError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   if (!isOpen) return null;
+
+  const handleAddShareEmail = () => {
+    const clean = normalizeEmail(shareEmailInput);
+    const myEmail = normalizeEmail(currentUserEmail);
+    setShareEmailError(null);
+    if (!clean) return;
+    if (!isValidEmailAddress(clean)) {
+      setShareEmailError('Enter a valid email address.');
+      return;
+    }
+    if (myEmail && clean === myEmail) {
+      setShareEmailError('You are already the owner of this account.');
+      return;
+    }
+    if (sharedWithEmails.includes(clean)) {
+      setShareEmailError('This email is already added.');
+      return;
+    }
+    if (sharedWithEmails.length >= 15) {
+      setShareEmailError('Maximum 15 collaborators per shared account.');
+      return;
+    }
+    setSharedWithEmails(prev => dedupeEmails([...prev, clean], 15));
+    setShareEmailInput('');
+  };
 
   const handleAddInstallment = () => {
     const total = parseFloat(instTotalAmount);
@@ -252,8 +286,12 @@ export default function AddBudgetModal({
           accountType === 'credit_card' && parseFloat(softCapUsd) > 0
             ? Number(parseFloat(softCapUsd).toFixed(2))
             : undefined,
-        installments: accountType === 'credit_card' ? installments : undefined
+        installments: accountType === 'credit_card' ? installments : undefined,
+        sharedWithEmails: sharedWithEmails.length > 0 ? sharedWithEmails : undefined
       });
+      setSharedWithEmails([]);
+      setShareEmailInput('');
+      setShareEmailError(null);
       onClose();
     } catch (err) {
       console.error('Failed to create budget:', err);
@@ -1026,6 +1064,72 @@ export default function AddBudgetModal({
               </div>
             );
           })()}
+
+          {/* Share Account & Transactions */}
+          <div className="bg-[#F5F5F7] dark:bg-[#2C2C2E]/60 border border-black/[0.05] dark:border-white/10 p-3.5 rounded-2xl space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Users className="w-3.5 h-3.5 text-[#0071E3] dark:text-[#B9CEE8]" />
+                <span className="text-xs font-semibold text-[#1D1D1F] dark:text-white">
+                  Share Account &amp; Transactions
+                </span>
+              </div>
+              <span className="text-[10px] text-[#86868B] tabular-nums">
+                {sharedWithEmails.length}/15
+              </span>
+            </div>
+            <p className="text-[11px] text-[#6E6E73] dark:text-zinc-400 leading-snug">
+              Anyone listed below can view this account, see all linked transactions, and record or edit transactions on it.
+            </p>
+            <div className="flex gap-2">
+              <input
+                type="email"
+                placeholder="collaborator@gmail.com"
+                value={shareEmailInput}
+                onChange={e => {
+                  setShareEmailInput(e.target.value);
+                  if (shareEmailError) setShareEmailError(null);
+                }}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddShareEmail();
+                  }
+                }}
+                className="flex-1 bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3]"
+              />
+              <button
+                type="button"
+                onClick={handleAddShareEmail}
+                className="bg-[#0E0E11] hover:bg-black dark:bg-[#B9CEE8] dark:hover:bg-[#CADCF2] text-white dark:text-[#0E0E11] px-3 py-1.5 rounded-full text-xs font-semibold flex items-center gap-1 shrink-0 transition cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" /> Add
+              </button>
+            </div>
+            {shareEmailError && (
+              <p className="text-[11px] text-[#D70015] dark:text-rose-400">{shareEmailError}</p>
+            )}
+            {sharedWithEmails.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {sharedWithEmails.map(email => (
+                  <span
+                    key={email}
+                    className="inline-flex items-center gap-1.5 bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 px-2.5 py-1 rounded-full text-[11px] text-[#1D1D1F] dark:text-zinc-200"
+                  >
+                    <span className="truncate max-w-[200px]">{email}</span>
+                    <button
+                      type="button"
+                      onClick={() => setSharedWithEmails(prev => prev.filter(e => e !== email))}
+                      className="text-[#86868B] hover:text-[#D70015] dark:hover:text-rose-400"
+                      title="Remove collaborator"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
 
           {/* Bar Color */}
           <div>

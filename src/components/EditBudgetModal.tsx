@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { X, Wallet, Building2, CreditCard, Landmark, Plus, Trash2, CheckSquare, Square } from 'lucide-react';
+import { X, Wallet, Building2, CreditCard, Landmark, Plus, Trash2, CheckSquare, Square, Users, LogOut } from 'lucide-react';
 import { Budget, BudgetItem } from './BudgetsPage';
 import {
   LoanQuota,
@@ -15,7 +15,11 @@ import {
   formatShortIsoDate,
   calculateLiquidAccountLedgerSummary,
   calculateCreditCardUsedFromAnchor,
-  getTodayIsoLocal
+  getTodayIsoLocal,
+  normalizeEmail,
+  isValidEmailAddress,
+  dedupeEmails,
+  isBudgetOwnedByUser
 } from '../utils/financeMath';
 
 interface EditBudgetModalProps {
@@ -25,6 +29,9 @@ interface EditBudgetModalProps {
   availableCategories: string[];
   currencySymbol: string;
   colors?: string[];
+  currentUserUid?: string;
+  currentUserEmail?: string;
+  onLeaveSharedBudget?: (budgetId: string) => Promise<void>;
   onSave: (budgetId: string, updated: Partial<Budget>) => Promise<void>;
 }
 
@@ -37,6 +44,9 @@ export default function EditBudgetModal({
   availableCategories,
   currencySymbol,
   colors = DEFAULT_COLORS,
+  currentUserUid,
+  currentUserEmail = '',
+  onLeaveSharedBudget,
   onSave
 }: EditBudgetModalProps) {
   const [accountType, setAccountType] = useState<Budget['accountType']>('standard');
@@ -74,6 +84,11 @@ export default function EditBudgetModal({
   const [itemName, setItemName] = useState('');
   const [itemAmount, setItemAmount] = useState('');
   const [color, setColor] = useState(colors[0] || '#10b981');
+  const [sharedWithEmails, setSharedWithEmails] = useState<string[]>([]);
+  const [shareEmailInput, setShareEmailInput] = useState('');
+  const [shareEmailError, setShareEmailError] = useState<string | null>(null);
+  const [confirmingLeave, setConfirmingLeave] = useState(false);
+  const [isLeaving, setIsLeaving] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
@@ -176,10 +191,41 @@ export default function EditBudgetModal({
       setInstTotalAmount('');
       setInstMonthsPaid('0');
       setInstChargeDay('');
+      setSharedWithEmails(dedupeEmails(budget.sharedWithEmails || [], 15));
+      setShareEmailInput('');
+      setShareEmailError(null);
+      setConfirmingLeave(false);
     }
   }, [budget]);
 
   if (!budget) return null;
+
+  const isOwner = !currentUserUid || isBudgetOwnedByUser(budget, currentUserUid, currentUserEmail);
+
+  const handleAddShareEmail = () => {
+    const clean = normalizeEmail(shareEmailInput);
+    const myEmail = normalizeEmail(currentUserEmail);
+    setShareEmailError(null);
+    if (!clean) return;
+    if (!isValidEmailAddress(clean)) {
+      setShareEmailError('Enter a valid email address.');
+      return;
+    }
+    if (myEmail && clean === myEmail) {
+      setShareEmailError('You are already the owner of this account.');
+      return;
+    }
+    if (sharedWithEmails.includes(clean)) {
+      setShareEmailError('This email is already added.');
+      return;
+    }
+    if (sharedWithEmails.length >= 15) {
+      setShareEmailError('Maximum 15 collaborators per shared account.');
+      return;
+    }
+    setSharedWithEmails(prev => dedupeEmails([...prev, clean], 15));
+    setShareEmailInput('');
+  };
 
   const handleAddInstallment = () => {
     const total = parseFloat(instTotalAmount);
@@ -386,7 +432,8 @@ export default function EditBudgetModal({
           accountType === 'credit_card' && parseFloat(softCapUsd) > 0
             ? Number(parseFloat(softCapUsd).toFixed(2))
             : undefined,
-        installments: accountType === 'credit_card' ? installments : undefined
+        installments: accountType === 'credit_card' ? installments : undefined,
+        ...(isOwner ? { sharedWithEmails } : {})
       });
       onClose();
     } catch (err) {
@@ -411,62 +458,73 @@ export default function EditBudgetModal({
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-3.5">
+          {!isOwner && (
+            <div className="bg-[#0071E3]/10 border border-[#0071E3]/25 rounded-2xl p-3 text-xs text-[#0071E3] dark:text-[#B9CEE8] leading-relaxed">
+              Shared by <span className="font-semibold">{budget.ownerName || budget.ownerEmail || 'Account Owner'}</span>. You can update balances, items, or quotas; only the owner can rename or change sharing access.
+            </div>
+          )}
+
           {/* Account Type */}
           <div>
             <label className="text-[11px] font-medium text-[#86868B] block mb-1.5">Account / Budget Type</label>
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
               <button
                 type="button"
+                disabled={!isOwner}
                 onClick={() => setAccountType('standard')}
                 className={`flex items-center justify-center gap-1 py-2 px-2 rounded-xl text-[11px] font-medium border transition ${
                   accountType === 'standard'
                     ? 'bg-emerald-500/15 text-[#248A3D] dark:text-emerald-300 border-emerald-500/40'
                     : 'bg-[#F2F2F7] dark:bg-[#2C2C2E] text-[#86868B] dark:text-zinc-400 border-black/[0.04] dark:border-white/5 hover:text-[#1D1D1F] dark:hover:text-white'
-                }`}
+                } ${!isOwner ? 'opacity-60 cursor-not-allowed' : ''}`}
               >
                 <Wallet className="w-3.5 h-3.5 shrink-0" /> Standard
               </button>
               <button
                 type="button"
+                disabled={!isOwner}
                 onClick={() => setAccountType('bank_account')}
                 className={`flex items-center justify-center gap-1 py-2 px-2 rounded-xl text-[11px] font-medium border transition ${
                   accountType === 'bank_account'
                     ? 'bg-sky-500/15 text-[#0071E3] dark:text-sky-300 border-sky-500/40'
                     : 'bg-[#F2F2F7] dark:bg-[#2C2C2E] text-[#86868B] dark:text-zinc-400 border-black/[0.04] dark:border-white/5 hover:text-[#1D1D1F] dark:hover:text-white'
-                }`}
+                } ${!isOwner ? 'opacity-60 cursor-not-allowed' : ''}`}
               >
                 <Building2 className="w-3.5 h-3.5 shrink-0" /> Bank
               </button>
               <button
                 type="button"
+                disabled={!isOwner}
                 onClick={() => setAccountType('debit_account')}
                 className={`flex items-center justify-center gap-1 py-2 px-2 rounded-xl text-[11px] font-medium border transition ${
                   accountType === 'debit_account'
                     ? 'bg-teal-500/15 text-teal-700 dark:text-teal-300 border-teal-500/40'
                     : 'bg-[#F2F2F7] dark:bg-[#2C2C2E] text-[#86868B] dark:text-zinc-400 border-black/[0.04] dark:border-white/5 hover:text-[#1D1D1F] dark:hover:text-white'
-                }`}
+                } ${!isOwner ? 'opacity-60 cursor-not-allowed' : ''}`}
               >
                 <Wallet className="w-3.5 h-3.5 shrink-0" /> Debit
               </button>
               <button
                 type="button"
+                disabled={!isOwner}
                 onClick={() => setAccountType('credit_card')}
                 className={`flex items-center justify-center gap-1 py-2 px-2 rounded-xl text-[11px] font-medium border transition ${
                   accountType === 'credit_card'
                     ? 'bg-amber-500/15 text-[#B25000] dark:text-amber-300 border-amber-500/40'
                     : 'bg-[#F2F2F7] dark:bg-[#2C2C2E] text-[#86868B] dark:text-zinc-400 border-black/[0.04] dark:border-white/5 hover:text-[#1D1D1F] dark:hover:text-white'
-                }`}
+                } ${!isOwner ? 'opacity-60 cursor-not-allowed' : ''}`}
               >
                 <CreditCard className="w-3.5 h-3.5 shrink-0" /> Credit
               </button>
               <button
                 type="button"
+                disabled={!isOwner}
                 onClick={() => setAccountType('loan')}
                 className={`flex items-center justify-center gap-1 py-2 px-2 rounded-xl text-[11px] font-medium border transition col-span-2 sm:col-span-1 ${
                   accountType === 'loan'
                     ? 'bg-purple-500/15 text-[#8944AB] dark:text-purple-300 border-purple-500/40'
                     : 'bg-[#F2F2F7] dark:bg-[#2C2C2E] text-[#86868B] dark:text-zinc-400 border-black/[0.04] dark:border-white/5 hover:text-[#1D1D1F] dark:hover:text-white'
-                }`}
+                } ${!isOwner ? 'opacity-60 cursor-not-allowed' : ''}`}
               >
                 <Landmark className="w-3.5 h-3.5 shrink-0" /> Loan
               </button>
@@ -478,10 +536,11 @@ export default function EditBudgetModal({
             <input
               type="text"
               required
+              disabled={!isOwner}
               maxLength={50}
               value={category}
               onChange={e => setCategory(e.target.value)}
-              className="w-full bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/10 rounded-xl px-3 py-2 text-xs text-[#1D1D1F] dark:text-white focus:outline-none focus:border-[#0071E3]"
+              className="w-full bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/10 rounded-xl px-3 py-2 text-xs text-[#1D1D1F] dark:text-white disabled:opacity-60 focus:outline-none focus:border-[#0071E3]"
             />
           </div>
 
@@ -489,10 +548,11 @@ export default function EditBudgetModal({
             <label className="text-[11px] font-medium text-[#86868B] block mb-1">Description</label>
             <textarea
               rows={2}
+              disabled={!isOwner}
               maxLength={500}
               value={description}
               onChange={e => setDescription(e.target.value)}
-              className="w-full bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/10 rounded-xl px-3 py-2 text-xs text-[#1D1D1F] dark:text-white focus:outline-none focus:border-[#0071E3]"
+              className="w-full bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/10 rounded-xl px-3 py-2 text-xs text-[#1D1D1F] dark:text-white disabled:opacity-60 focus:outline-none focus:border-[#0071E3]"
             />
           </div>
 
@@ -1395,6 +1455,137 @@ export default function EditBudgetModal({
               </div>
             );
           })()}
+
+          {/* Share Account & Transactions */}
+          <div className="bg-[#F5F5F7] dark:bg-[#2C2C2E]/60 border border-black/[0.05] dark:border-white/10 p-3.5 rounded-2xl space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Users className="w-3.5 h-3.5 text-[#0071E3] dark:text-[#B9CEE8]" />
+                <span className="text-xs font-semibold text-[#1D1D1F] dark:text-white">
+                  Shared Account &amp; Transactions
+                </span>
+              </div>
+              <span className="text-[10px] text-[#86868B] tabular-nums">
+                {sharedWithEmails.length}/15 collaborators
+              </span>
+            </div>
+
+            {isOwner ? (
+              <>
+                <p className="text-[11px] text-[#6E6E73] dark:text-zinc-400 leading-snug">
+                  All past and future transactions on this account are shared with everyone listed below. Removing someone revokes their access immediately.
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    type="email"
+                    placeholder="collaborator@gmail.com"
+                    value={shareEmailInput}
+                    onChange={e => {
+                      setShareEmailInput(e.target.value);
+                      if (shareEmailError) setShareEmailError(null);
+                    }}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddShareEmail();
+                      }
+                    }}
+                    className="flex-1 bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3]"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddShareEmail}
+                    className="bg-[#0E0E11] hover:bg-black dark:bg-[#B9CEE8] dark:hover:bg-[#CADCF2] text-white dark:text-[#0E0E11] px-3 py-1.5 rounded-full text-xs font-semibold flex items-center gap-1 shrink-0 transition cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Add
+                  </button>
+                </div>
+                {shareEmailError && (
+                  <p className="text-[11px] text-[#D70015] dark:text-rose-400">{shareEmailError}</p>
+                )}
+                {sharedWithEmails.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {sharedWithEmails.map(email => (
+                      <span
+                        key={email}
+                        className="inline-flex items-center gap-1.5 bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 px-2.5 py-1 rounded-full text-[11px] text-[#1D1D1F] dark:text-zinc-200"
+                      >
+                        <span className="truncate max-w-[200px]">{email}</span>
+                        <button
+                          type="button"
+                          onClick={() => setSharedWithEmails(prev => prev.filter(e => e !== email))}
+                          className="text-[#86868B] hover:text-[#D70015] dark:hover:text-rose-400"
+                          title="Remove collaborator"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="space-y-2.5">
+                <div className="text-[11px] text-[#6E6E73] dark:text-zinc-400">
+                  Owner: <span className="font-semibold text-[#1D1D1F] dark:text-white">{budget.ownerName || budget.ownerEmail || 'Owner'}</span>
+                  {budget.ownerEmail && budget.ownerName && budget.ownerEmail !== budget.ownerName && (
+                    <span> ({budget.ownerEmail})</span>
+                  )}
+                </div>
+                {sharedWithEmails.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {sharedWithEmails.map(email => (
+                      <span
+                        key={email}
+                        className="inline-flex items-center bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 px-2.5 py-1 rounded-full text-[11px] text-[#1D1D1F] dark:text-zinc-200"
+                      >
+                        {email}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {onLeaveSharedBudget && (
+                  <div className="pt-1">
+                    {confirmingLeave ? (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={isLeaving}
+                          onClick={async () => {
+                            setIsLeaving(true);
+                            try {
+                              await onLeaveSharedBudget(budget.id);
+                              onClose();
+                            } finally {
+                              setIsLeaving(false);
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-full text-xs font-semibold bg-[#FF3B30] hover:bg-rose-600 disabled:opacity-50 text-white transition"
+                        >
+                          {isLeaving ? 'Leaving...' : 'Confirm Leave Account'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmingLeave(false)}
+                          className="px-3 py-1.5 rounded-full text-xs font-medium bg-white dark:bg-[#1C1C1E] text-[#86868B] hover:text-[#1D1D1F] dark:hover:text-white transition"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmingLeave(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-[#FF3B30]/12 hover:bg-[#FF3B30]/20 text-[#D70015] dark:text-rose-300 border border-[#FF3B30]/25 transition"
+                      >
+                        <LogOut className="w-3.5 h-3.5" /> Leave Shared Account
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
 
           {/* Color theme */}
           <div>

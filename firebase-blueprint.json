@@ -1,8 +1,11 @@
 {
   "entities": {
     "User": {
+      "title": "User",
+      "description": "Authenticated user profile and workspace preferences",
+      "type": "object",
       "properties": {
-        "id": { "type": "string" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "name": { "type": "string", "maxLength": 100 },
         "email": { "type": "string", "maxLength": 100 },
         "avatar": { "type": "string", "maxLength": 10 },
@@ -10,39 +13,64 @@
         "monthlyBudget": { "type": "number" },
         "pin": { "type": "string", "maxLength": 10 },
         "fxRateUsdToDop": { "type": "number" }
-      }
+      },
+      "required": ["id", "name", "email", "avatar", "currency", "monthlyBudget"]
     },
     "Transaction": {
+      "title": "Transaction",
+      "description": "Financial ledger transaction linked optionally to owned or shared accounts",
+      "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "userId": { "type": "string" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128 },
+        "createdByUserId": { "type": "string", "maxLength": 128 },
+        "createdByEmail": { "type": "string", "maxLength": 100 },
+        "createdByName": { "type": "string", "maxLength": 100 },
+        "sharedWithEmails": {
+          "type": "array",
+          "description": "Deduplicated lowercase emails of owner and shared account collaborators (max 16)"
+        },
         "title": { "type": "string", "maxLength": 200 },
         "amount": { "type": "number" },
-        "type": { "type": "string", "maxLength": 20 },
+        "type": { "type": "string", "enum": ["income", "expense"], "maxLength": 20 },
         "category": { "type": "string", "maxLength": 50 },
         "date": { "type": "string", "maxLength": 20 },
         "notes": { "type": "string", "maxLength": 500 },
-        "budgetId": { "type": "string", "maxLength": 50 },
+        "budgetId": { "type": "string", "maxLength": 50, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "isLoanPayment": { "type": "boolean" },
         "loanPrincipalPaid": { "type": "number" },
         "loanInterestPaid": { "type": "number" },
         "paidQuotaIds": { "type": "array" },
         "isTransfer": { "type": "boolean" },
-        "transferToBudgetId": { "type": "string", "maxLength": 50 },
+        "transferToBudgetId": { "type": "string", "maxLength": 50, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "statementCycle": { "type": "string", "maxLength": 20 },
         "alreadyIncludedInAnchor": { "type": "boolean" }
-      }
+      },
+      "required": ["id", "userId", "title", "amount", "type", "category", "date"]
     },
     "Budget": {
+      "title": "Budget",
+      "description": "Account or budget container (standard budget, bank/debit account, credit card, or loan) supporting sharing",
+      "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "userId": { "type": "string" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128 },
+        "ownerEmail": { "type": "string", "maxLength": 100 },
+        "ownerName": { "type": "string", "maxLength": 100 },
+        "sharedWithEmails": {
+          "type": "array",
+          "description": "Deduplicated lowercase emails of collaborators granted access to this account and its transactions (max 15)"
+        },
         "name": { "type": "string", "maxLength": 100 },
         "category": { "type": "string", "maxLength": 50 },
         "description": { "type": "string", "maxLength": 500 },
         "limit": { "type": "number" },
         "color": { "type": "string", "maxLength": 20 },
-        "accountType": { "type": "string", "maxLength": 30 },
+        "accountType": {
+          "type": "string",
+          "enum": ["standard", "credit_card", "loan", "bank_account", "debit_account"],
+          "maxLength": 30
+        },
         "apr": { "type": "number" },
         "creditLimit": { "type": "number" },
         "overdraftPercentage": { "type": "number" },
@@ -65,49 +93,61 @@
         "dueDate": { "type": "string", "maxLength": 40 },
         "trackingStartCycle": { "type": "string", "maxLength": 20 },
         "order": { "type": "number" }
-      }
+      },
+      "required": ["id", "userId", "name", "category", "limit", "color"]
     },
     "Goal": {
+      "title": "Goal",
+      "description": "User savings goal",
+      "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "userId": { "type": "string" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128 },
         "title": { "type": "string", "maxLength": 100 },
         "target": { "type": "number" },
         "current": { "type": "number" },
         "deadline": { "type": "string", "maxLength": 20 },
         "color": { "type": "string", "maxLength": 20 }
-      }
+      },
+      "required": ["id", "userId", "title", "target", "current"]
     },
     "Investment": {
+      "title": "Investment",
+      "description": "User investment holding",
+      "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "userId": { "type": "string" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128 },
         "name": { "type": "string", "maxLength": 100 },
         "symbol": { "type": "string", "maxLength": 20 },
         "shares": { "type": "number" },
         "purchasePrice": { "type": "number" },
         "currentPrice": { "type": "number" },
         "type": { "type": "string", "maxLength": 30 }
-      }
+      },
+      "required": ["id", "userId", "name", "symbol", "shares", "purchasePrice", "currentPrice", "type"]
     }
   },
   "firestore": {
-    "paths": {
-      "users/{userId}": {
-        "entity": "User"
-      },
-      "transactions/{txId}": {
-        "entity": "Transaction"
-      },
-      "budgets/{budgetId}": {
-        "entity": "Budget"
-      },
-      "goals/{goalId}": {
-        "entity": "Goal"
-      },
-      "investments/{invId}": {
-        "entity": "Investment"
-      }
+    "/users/{userId}": {
+      "schema": "User",
+      "description": "Private per-user profile documents keyed by Firebase Auth UID"
+    },
+    "/transactions/{txId}": {
+      "schema": "Transaction",
+      "description": "Ledger transactions scoped to creator and shared account collaborators"
+    },
+    "/budgets/{budgetId}": {
+      "schema": "Budget",
+      "description": "Accounts and budgets scoped to owner and shared collaborators"
+    },
+    "/goals/{goalId}": {
+      "schema": "Goal",
+      "description": "Private per-user savings goals"
+    },
+    "/investments/{invId}": {
+      "schema": "Investment",
+      "description": "Private per-user investment holdings"
     }
   }
 }
