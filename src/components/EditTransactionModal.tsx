@@ -50,7 +50,6 @@ export default function EditTransactionModal({
   const [isLoanPayment, setIsLoanPayment] = useState(false);
   const [isTransfer, setIsTransfer] = useState(false);
   const [transferToBudgetId, setTransferToBudgetId] = useState('');
-  const [status, setStatus] = useState<'pending' | 'cleared'>('cleared');
   const [statementCycle, setStatementCycle] = useState('');
   const [alreadyIncludedInAnchor, setAlreadyIncludedInAnchor] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -68,7 +67,6 @@ export default function EditTransactionModal({
       setIsLoanPayment(Boolean(tx.isLoanPayment));
       setIsTransfer(Boolean(tx.isTransfer));
       setTransferToBudgetId(tx.transferToBudgetId || '');
-      setStatus(tx.status || 'cleared');
       setStatementCycle(tx.statementCycle || '');
       setAlreadyIncludedInAnchor(Boolean(tx.alreadyIncludedInAnchor));
       setIsConfirmingDelete(false);
@@ -96,8 +94,7 @@ export default function EditTransactionModal({
         isTransfer: isTransfer || undefined,
         transferToBudgetId: isTransfer ? transferToBudgetId || undefined : undefined,
         statementCycle: cardBudget ? statementCycle : '',
-        alreadyIncludedInAnchor,
-        status
+        alreadyIncludedInAnchor
       });
       onClose();
     } catch (err) {
@@ -130,8 +127,7 @@ export default function EditTransactionModal({
           budgetId,
           transferToBudgetId,
           isTransfer,
-          isLoanPayment,
-          emailOutcome: tx?.emailOutcome
+          isLoanPayment
         },
         cardBudget
       )
@@ -148,16 +144,9 @@ export default function EditTransactionModal({
     <div className="fixed inset-0 bg-black/40 dark:bg-black/75 backdrop-blur-md flex items-center justify-center z-50 p-4">
       <div className="bg-white dark:bg-[#1C1C1E] border border-black/[0.06] dark:border-white/10 rounded-3xl p-6 w-full max-w-md space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto text-[#1D1D1F] dark:text-[#F5F5F7]">
         <div className="flex justify-between items-center">
-          <div className="flex items-center gap-2">
-            <h3 className="text-lg font-bold tracking-tight text-[#1D1D1F] dark:text-white">
-              {isTransfer ? 'Edit Bank Transfer' : `Edit ${type === 'income' ? 'Income' : 'Expense'}`}
-            </h3>
-            {status === 'pending' && (
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#FF9F0A]/15 text-[#B25000] dark:text-[#FF9F0A] border border-[#FF9F0A]/30">
-                Flotante
-              </span>
-            )}
-          </div>
+          <h3 className="text-lg font-bold tracking-tight text-[#1D1D1F] dark:text-white">
+            {isTransfer ? 'Edit Bank Transfer' : `Edit ${type === 'income' ? 'Income' : 'Expense'}`}
+          </h3>
           <button
             type="button"
             onClick={onClose}
@@ -411,27 +400,14 @@ export default function EditTransactionModal({
             </div>
           )}
 
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="text-[11px] font-medium text-[#86868B] block mb-1">Date</label>
-              <input
-                type="date"
-                value={date}
-                onChange={e => setDate(e.target.value)}
-                className="w-full bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/10 rounded-xl px-3 py-2 text-xs text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-[#0071E3]"
-              />
-            </div>
-            <div>
-              <label className="text-[11px] font-medium text-[#86868B] block mb-1">Status</label>
-              <select
-                value={status}
-                onChange={e => setStatus(e.target.value as 'pending' | 'cleared')}
-                className="w-full bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/10 rounded-xl px-3 py-2 text-xs text-[#1D1D1F] dark:text-white focus:outline-none focus:border-[#0071E3]"
-              >
-                <option value="cleared" className="bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white">Cleared (Reconciled / Statement)</option>
-                <option value="pending" className="bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white">Pending (Email Alert / Floating)</option>
-              </select>
-            </div>
+          <div>
+            <label className="text-[11px] font-medium text-[#86868B] block mb-1">Date</label>
+            <input
+              type="date"
+              value={date}
+              onChange={e => setDate(e.target.value)}
+              className="w-full bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/10 rounded-xl px-3 py-2 text-xs text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-[#0071E3]"
+            />
           </div>
 
           {(() => {

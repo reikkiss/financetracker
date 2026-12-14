@@ -5,7 +5,6 @@ import {
   CreditCard,
   Tag,
   CheckCircle2,
-  Clock,
   ArrowRightLeft,
   Link2
 } from 'lucide-react';
@@ -30,7 +29,6 @@ interface TransactionDetailDrawerProps {
   budgets: Budget[];
   currencySymbol: string;
   fxRateUsdToDop?: number;
-  onMarkCleared?: (txId: string) => void;
   onLinkTransfer?: (tx: Transaction) => void;
 }
 
@@ -42,7 +40,6 @@ export default function TransactionDetailDrawer({
   budgets,
   currencySymbol,
   fxRateUsdToDop = 60.5,
-  onMarkCleared,
   onLinkTransfer
 }: TransactionDetailDrawerProps) {
   const [isConfirmingDelete, setIsConfirmingDelete] = React.useState(false);
@@ -67,7 +64,6 @@ export default function TransactionDetailDrawer({
   const cardCycleKey = cardBudget ? getCreditCardTransactionDisplayCycleKey(tx, cardBudget, cardCutoffDay) : null;
   const cardCycleInfo =
     cardCutoffDay && cardCycleKey ? getCreditCardCycleForMonth(cardCutoffDay, cardDueDay, cardCycleKey) : null;
-  const isPending = tx.status === 'pending';
   const isIncome = tx.type === 'income';
   const isDebtPay = isDebtPaymentTransfer(tx, budgets);
   const isPureTransfer = isPureInternalTransfer(tx, budgets);
@@ -87,15 +83,6 @@ export default function TransactionDetailDrawer({
           <div className="flex items-center gap-2 flex-wrap">
             <span className="text-xs uppercase tracking-wider font-semibold text-[#86868B]">
               Transaction Details
-            </span>
-            <span
-              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                isPending
-                  ? 'bg-[#FF9F0A]/15 text-[#B25000] dark:text-[#FF9F0A] border border-[#FF9F0A]/30'
-                  : 'bg-[#34C759]/15 text-[#248A3D] dark:text-[#34C759] border border-[#34C759]/30'
-              }`}
-            >
-              {isPending ? 'Pending Flotante' : 'Cleared / Reconciled'}
             </span>
             {isDebtPay && (
               <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#FF3B30]/15 text-[#D70015] dark:text-[#FF453A] border border-[#FF3B30]/30">
@@ -205,60 +192,17 @@ export default function TransactionDetailDrawer({
             )}
           </div>
 
-          {/* Notes & Bank Details */}
-          {(tx.emailContext || displayNotes) && (
+          {/* Notes */}
+          {displayNotes && (
             <div className="bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.04] dark:border-white/5 rounded-2xl p-4 space-y-2">
               <span className="text-[11px] text-[#86868B] uppercase tracking-wider font-semibold block">
-                Statement & Ingestion Notes
+                Notes
               </span>
-              {tx.emailContext && (
-                <p className="text-xs text-[#1D1D1F] dark:text-white leading-relaxed bg-white dark:bg-white/[0.04] border border-black/[0.05] dark:border-white/5 rounded-xl px-3 py-2">
-                  {tx.emailContext}
-                </p>
-              )}
-              {displayNotes && (
-                <p className="text-xs text-[#6E6E73] dark:text-zinc-300 leading-relaxed">
-                  {displayNotes}
-                </p>
-              )}
+              <p className="text-xs text-[#6E6E73] dark:text-zinc-300 leading-relaxed">
+                {displayNotes}
+              </p>
             </div>
           )}
-
-          {/* Reconciliation Status Callout + Flotante Actions */}
-          <div className="bg-[#F5F5F7] dark:bg-white/5 border border-black/[0.05] dark:border-white/10 rounded-2xl p-4 space-y-3">
-            <div className="flex items-start gap-3">
-              {isPending ? (
-                <Clock className="w-5 h-5 text-[#FF9F0A] shrink-0 mt-0.5" />
-              ) : (
-                <CheckCircle2 className="w-5 h-5 text-[#248A3D] dark:text-[#34C759] shrink-0 mt-0.5" />
-              )}
-              <div className="text-xs space-y-1">
-                <strong className="text-[#1D1D1F] dark:text-white block font-semibold">
-                  {isPending ? 'Pending Dominican Bank Flotante' : 'Fully Cleared with Statement'}
-                </strong>
-                <p className="text-[#86868B] leading-relaxed">
-                  {isPending
-                    ? 'Pending hold or flotante transaction. Mark as cleared once posted on your statement.'
-                    : 'This transaction has cleared against your monthly statement or was recorded directly to your seashore ledger.'}
-                </p>
-              </div>
-            </div>
-
-            {isPending && onMarkCleared && (
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onMarkCleared(tx.id);
-                    onClose();
-                  }}
-                  className="px-3 py-1.5 rounded-full text-[11px] font-semibold bg-[#34C759]/15 hover:bg-[#34C759]/25 text-[#248A3D] dark:text-[#34C759] transition flex items-center gap-1"
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5" /> Liquidar Flotante
-                </button>
-              </div>
-            )}
-          </div>
         </div>
 
         {/* Footer Actions */}

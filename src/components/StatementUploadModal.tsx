@@ -15,7 +15,6 @@ import {
   EyeOff
 } from 'lucide-react';
 import { Budget } from './BudgetsPage';
-import { getApiUrl } from '../utils/apiConfig';
 import {
   parseDayOfMonth,
   getActiveCreditCardCycleKey,
@@ -40,10 +39,6 @@ export interface ExistingTransactionSummary {
   transferToBudgetId?: string;
   isTransfer?: boolean;
   isLoanPayment?: boolean;
-  status?: 'pending' | 'cleared';
-  emailId?: string;
-  emailOutcome?: 'approved' | 'declined' | 'reversed';
-  emailContext?: string;
 }
 
 export interface ImportedTransactionDraft {
@@ -105,7 +100,6 @@ function isTxInSameAccount(
   accountId: string,
   targetAccount?: { name?: string; category?: string }
 ): boolean {
-  if (et.emailOutcome === 'declined') return false;
   if (!accountId) return true;
   if (et.budgetId || et.transferToBudgetId) {
     return et.budgetId === accountId || et.transferToBudgetId === accountId;
@@ -410,164 +404,41 @@ export default function StatementUploadModal({
         file.type === 'text/plain' ||
         lowerName.endsWith('.csv') ||
         lowerName.endsWith('.txt');
+      const isPdf = file.type === 'application/pdf' || lowerName.endsWith('.pdf');
 
-      let payload: any = {
-        fileName: file.name,
-        availableCategories,
-        currency: currencyCode
-      };
+      let data: any = null;
 
       if (isTextBased) {
         const text = await file.text();
         if (!text.trim()) {
           throw new Error('The uploaded file appears to be empty.');
         }
-        payload.textContent = text;
-      } else {
-        const supportedBinaryTypes = [
-          'application/pdf',
-          'image/png',
-          'image/jpeg',
-          'image/jpg',
-          'image/webp'
-        ];
-        const mime = file.type || (lowerName.endsWith('.pdf') ? 'application/pdf' : 'image/png');
-        if (!supportedBinaryTypes.includes(mime)) {
-          throw new Error('Unsupported file format. Please upload a PDF, CSV, TXT, PNG, or JPG statement.');
+        const localRows = parseCsvTransactionsLocally(text, availableCategories);
+        if (localRows.length === 0) {
+          throw new Error(
+            'No transactions could be parsed from this file. Please verify that it contains date, description, and amount columns.'
+          );
         }
+        data = {
+          detectedAccountName: file.name.replace(/\.[^/.]+$/, ''),
+          statementPeriod: '',
+          transactions: localRows
+        };
+      } else if (isPdf) {
         if (file.size > 15 * 1024 * 1024) {
           throw new Error('File exceeds 15 MB limit. Please upload a smaller statement file.');
         }
-
-        const base64 = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => {
-            const res = String(reader.result || '');
-            const idx = res.indexOf(',');
-            resolve(idx >= 0 ? res.slice(idx + 1) : res);
-          };
-          reader.onerror = () => reject(new Error('Failed to read file data.'));
-          reader.readAsDataURL(file);
-        });
-        payload.fileDataBase64 = base64;
-        payload.mimeType = mime === 'image/jpg' ? 'image/jpeg' : mime;
-      }
-
-      const isPdf = payload.mimeType === 'application/pdf' || lowerName.endsWith('.pdf');
-      let data: any = null;
-
-      if (isTextBased && payload.textContent) {
-        const localRows = parseCsvTransactionsLocally(payload.textContent, availableCategories);
-        if (localRows.length > 0) {
-          data = {
-            detectedAccountName: file.name.replace(/\.[^/.]+$/, ''),
-            statementPeriod: '',
-            transactions: localRows
-          };
+        const { parsePdfStatementLocally } = await import('../utils/pdfStatementParser');
+        const pdfParsed = await parsePdfStatementLocally(file, availableCategories, currencyCode, passwordAttempt);
+        if (pdfParsed.transactions.length > 0) {
+          data = pdfParsed;
+        } else {
+          throw new Error(
+            'Could not extract text transactions from this PDF (it may be a scanned image). Please upload a text-based PDF, CSV, or TXT statement.'
+          );
         }
-      } else if (isPdf) {
-        try {
-          const { parsePdfStatementLocally } = await import('../utils/pdfStatementParser');
-          const pdfParsed = await parsePdfStatementLocally(file, availableCategories, currencyCode, passwordAttempt);
-          if (pdfParsed.transactions.length > 0) {
-            data = pdfParsed;
-          } else if (pdfParsed.rawLines && pdfParsed.rawLines.length > 0) {
-            const joinedText = pdfParsed.rawLines.join('\n').trim();
-            if (joinedText.length >= 40) {
-              // Send extracted text to AI parser instead of binary so encrypted/custom-layout PDFs work smoothly
-              payload.textContent = joinedText;
-              delete payload.fileDataBase64;
-              delete payload.mimeType;
-            }
-          }
-        } catch (pdfErr: any) {
-          if (pdfErr?.name === 'PdfPasswordError') {
-            throw pdfErr;
-          }
-          // Non-password local PDF extraction failure: still allow backend AI fallback if file is small enough
-          console.warn('Local PDF parser warning, falling back to backend:', pdfErr?.message || pdfErr);
-        }
-      }
-
-      // Fall back to backend AI parsing for scanned PDFs, images, or non-standard PDF layouts
-      if (!data) {
-        let serverErrorMsg: string | null = null;
-        try {
-          let lastNonJsonStatus = 0;
-          for (let attempt = 0; attempt < 2 && !data; attempt++) {
-            const response = await fetch(getApiUrl('/api/ai/parse-statement'), {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(payload)
-            });
-
-            const rawText = await response.text();
-            const trimmed = rawText.trim();
-            let respData: any = null;
-
-            if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-              try {
-                respData = JSON.parse(trimmed);
-              } catch {
-                respData = null;
-              }
-            }
-
-            if (respData) {
-              if (!response.ok || respData?.ok === false || respData?.error) {
-                const errMsg = String(respData?.error || 'Failed to parse statement.');
-                serverErrorMsg = errMsg;
-                throw new Error(errMsg);
-              }
-              data = respData;
-              break;
-            }
-
-            lastNonJsonStatus = response.status;
-            if (response.status === 404 || response.status === 405) {
-              break;
-            }
-            if (attempt === 0) {
-              await new Promise(resolve => setTimeout(resolve, 1200));
-            }
-          }
-
-          if (!data) {
-            if (lastNonJsonStatus === 405 || lastNonJsonStatus === 404) {
-              throw new Error(
-                'AI statement scanning is unavailable on this static site deployment (HTTP ' +
-                  lastNonJsonStatus +
-                  '). Please upload a text-based PDF or CSV statement, or open the full app server URL.'
-              );
-            }
-            if (isPdf) {
-              throw new Error(
-                payload.textContent
-                  ? `Statement AI parser returned a non-JSON response (HTTP ${lastNonJsonStatus || 'unknown'}). Please try again or upload a CSV statement.`
-                  : 'Could not extract text transactions from this PDF (it may be a scanned image). Please upload a text-based PDF or CSV statement.'
-              );
-            }
-            throw new Error(
-              'Image OCR statement parsing requires the backend server. Please upload a PDF or CSV statement.'
-            );
-          }
-        } catch (networkErr: any) {
-          if (networkErr?.name === 'PdfPasswordError') {
-            throw networkErr;
-          }
-          if (serverErrorMsg) {
-            throw new Error(serverErrorMsg);
-          }
-          if (networkErr instanceof Error && networkErr.message && !/failed to fetch/i.test(networkErr.message)) {
-            throw networkErr;
-          }
-          if (isPdf) {
-            throw new Error(
-              'Unable to reach the AI statement parser for this PDF right now. Please try again or upload a CSV statement.'
-            );
-          }
-          throw networkErr;
-        }
+      } else {
+        throw new Error('Unsupported file format. Please upload a PDF, CSV, or TXT statement.');
       }
 
       setIsPasswordRequired(false);
@@ -842,7 +713,7 @@ export default function StatementUploadModal({
               Upload Bank / Credit Card Statement
             </h3>
             <p className="text-[11px] text-[#86868B] mt-0.5">
-              Select a Credit Card or Budget account and upload a statement (PDF, CSV, TXT, or image) to add all transactions to it.
+              Select a Credit Card or Budget account and upload a statement (PDF, CSV, or TXT) to add all transactions to it.
             </p>
           </div>
           <button
@@ -980,7 +851,7 @@ export default function StatementUploadModal({
             <input
               ref={fileInputRef}
               type="file"
-              accept=".pdf,.csv,.txt,image/png,image/jpeg,image/webp"
+              accept=".pdf,.csv,.txt"
               className="hidden"
               onChange={e => {
                 const f = e.target.files?.[0];
@@ -1009,7 +880,7 @@ export default function StatementUploadModal({
               ) : (
                 <>
                   <p className="text-xs font-semibold text-[#1D1D1F] dark:text-white">Click to browse or drag & drop statement file</p>
-                  <p className="text-[11px] text-[#86868B] mt-0.5">Supports PDF, CSV, TXT, PNG, JPG statements (up to 15 MB)</p>
+                  <p className="text-[11px] text-[#86868B] mt-0.5">Supports PDF, CSV, and TXT statements (up to 15 MB)</p>
                 </>
               )}
             </div>

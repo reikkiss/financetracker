@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   Plus,
   ArrowDownRight,
@@ -9,7 +9,6 @@ import {
   Wallet,
   ArrowRightLeft,
   AlertTriangle,
-  CheckCircle2,
   Calendar
 } from 'lucide-react';
 import {
@@ -36,7 +35,6 @@ import {
   isPureInternalTransfer,
   isRealExpenseTransaction,
   getTransactionExpenseCategory,
-  calculateLiquidAccountLedgerSummary,
   calculateCreditCardCycleSummary
 } from '../utils/financeMath';
 
@@ -56,10 +54,6 @@ export interface Transaction {
   paidQuotaIds?: string[];
   isTransfer?: boolean;
   transferToBudgetId?: string;
-  status?: 'pending' | 'cleared';
-  emailId?: string;
-  emailOutcome?: 'approved' | 'declined' | 'reversed';
-  emailContext?: string;
   statementCycle?: string;
 }
 
@@ -85,7 +79,6 @@ interface DashboardPageProps {
   onOpenAddBudget?: () => void;
   onNavigateBudgets?: () => void;
   onNavigateTransactions?: () => void;
-  onMarkCleared?: (txId: string) => void;
   onOpenLinkTransfer?: (tx: Transaction) => void;
   selectedMonth?: string;
 }
@@ -138,7 +131,6 @@ export default function DashboardPage({
   onOpenAddBudget,
   onNavigateBudgets,
   onNavigateTransactions,
-  onMarkCleared,
   onOpenLinkTransfer,
   selectedMonth
 }: DashboardPageProps) {
@@ -146,10 +138,8 @@ export default function DashboardPage({
   const activeFxRate = fxRateUsdToDop > 0 ? fxRateUsdToDop : 60.5;
   const [currencySegment, setCurrencySegment] = useState<'All' | 'DOP' | 'USD'>('All');
   const [selectedTxForDetail, setSelectedTxForDetail] = useState<Transaction | null>(null);
-  const [feedStatusFilter, setFeedStatusFilter] = useState<'all' | 'pending' | 'cleared'>('all');
   const [feedSearch, setFeedSearch] = useState('');
   const [showAllCategories, setShowAllCategories] = useState(false);
-  const feedSectionRef = useRef<HTMLElement | null>(null);
 
   const currentCalendarMonth = useMemo(() => {
     const now = new Date();
@@ -184,16 +174,12 @@ export default function DashboardPage({
     netLiquidCash,
     totalCreditExposure,
     totalCreditCapacity,
-    creditAccountsCount,
-    pendingFlotantesSum,
-    pendingCount
+    creditAccountsCount
   } = useMemo(() => {
     let liquid = 0;
     let exposure = 0;
     let capacity = 0;
     let debtCount = 0;
-    let flotantes = 0;
-    let pCount = 0;
 
     budgets.forEach(b => {
       if (b.accountType === 'bank_account' || b.accountType === 'debit_account') {
@@ -213,23 +199,13 @@ export default function DashboardPage({
       }
     });
 
-    fullLedgerTransactions.forEach(t => {
-      if (t.emailOutcome === 'declined') return;
-      if (t.status === 'pending') {
-        flotantes += Number(t.amount) || 0;
-        pCount += 1;
-      }
-    });
-
     return {
       netLiquidCash: liquid,
       totalCreditExposure: exposure,
       totalCreditCapacity: capacity,
-      creditAccountsCount: debtCount,
-      pendingFlotantesSum: flotantes,
-      pendingCount: pCount
+      creditAccountsCount: debtCount
     };
-  }, [budgets, fullLedgerTransactions]);
+  }, [budgets]);
 
   const creditUtilizationPct = useMemo(() => {
     if (totalCreditCapacity <= 0) return 0;
@@ -299,7 +275,7 @@ export default function DashboardPage({
       ratio: 0
     }));
     transactions.forEach(t => {
-      if (t.emailOutcome === 'declined' || isPureInternalTransfer(t, budgets)) return;
+      if (isPureInternalTransfer(t, budgets)) return;
       const dayNum = parseInt((t.date || '').slice(8, 10), 10);
       if (!isNaN(dayNum) && dayNum >= 1 && dayNum <= 31) {
         const idx = Math.min(slots - 1, Math.floor((dayNum - 1) / 3));
@@ -323,7 +299,6 @@ export default function DashboardPage({
       isCurrentHalf: i >= 8
     }));
     transactions.forEach(t => {
-      if (t.emailOutcome === 'declined') return;
       if (!isRealExpenseTransaction(t, budgets) && !t.isTransfer) return;
       const dayNum = parseInt((t.date || '').slice(8, 10), 10);
       if (!isNaN(dayNum) && dayNum >= 1 && dayNum <= 31) {
@@ -385,19 +360,15 @@ export default function DashboardPage({
 
   // 8. Filter transactions for activity feed
   const filteredFeed = useMemo(() => {
+    if (!feedSearch.trim()) return transactions;
+    const query = feedSearch.toLowerCase();
     return transactions.filter(t => {
-      if (feedStatusFilter === 'pending' && (t.status !== 'pending' || t.emailOutcome === 'declined')) return false;
-      if (feedStatusFilter === 'cleared' && (t.status === 'pending' || t.emailOutcome === 'declined')) return false;
-      if (feedSearch.trim()) {
-        const query = feedSearch.toLowerCase();
-        const matchTitle = (t.title || '').toLowerCase().includes(query);
-        const matchCat = (t.category || '').toLowerCase().includes(query);
-        const matchNotes = (t.notes || '').toLowerCase().includes(query);
-        if (!matchTitle && !matchCat && !matchNotes) return false;
-      }
-      return true;
+      const matchTitle = (t.title || '').toLowerCase().includes(query);
+      const matchCat = (t.category || '').toLowerCase().includes(query);
+      const matchNotes = (t.notes || '').toLowerCase().includes(query);
+      return matchTitle || matchCat || matchNotes;
     });
-  }, [transactions, feedStatusFilter, feedSearch]);
+  }, [transactions, feedSearch]);
 
   const walletAccounts = useMemo(
     () =>
@@ -417,7 +388,7 @@ export default function DashboardPage({
     <div className="space-y-8 pb-12">
       {/* 1. EDITORIAL BENTO GRID (Obsidian + Ice Periwinkle + Blush Lilac) */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5">
-        {/* LEFT COLUMN (4 cols): Tall Ice Periwinkle Card + Stacked Dark Pending Conversion Tile */}
+        {/* LEFT COLUMN (4 cols): Tall Ice Periwinkle Card */}
         <div className="lg:col-span-4 flex flex-col gap-4 sm:gap-5">
           <div className="bento-periwinkle p-6 sm:p-7 flex flex-col justify-between min-h-[370px] flex-1">
             <div className="space-y-3">
@@ -485,26 +456,6 @@ export default function DashboardPage({
               </div>
             </div>
           </div>
-
-          {/* Bottom Stacked Dark Tile (Pending Flotantes) */}
-          <button
-            type="button"
-            onClick={() => {
-              setFeedStatusFilter(prev => (prev === 'pending' ? 'all' : 'pending'));
-              feedSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            }}
-            className="bento-card p-5 flex items-center justify-between text-left hover:border-black/20 dark:hover:border-white/20 transition cursor-pointer group"
-          >
-            <div>
-              <span className="text-xs text-[#6B7280] dark:text-[#8C8E96] block">
-                Pending flotantes ({pendingCount})
-              </span>
-              <div className="text-2xl font-semibold text-[#0E0E11] dark:text-white mt-1 font-mono-num">
-                {formatAmt(pendingFlotantesSum)}
-              </div>
-            </div>
-            <ArrowUpRight className="w-5 h-5 text-[#6B7280] dark:text-[#8C8E96] group-hover:text-[#0E0E11] dark:group-hover:text-white transition" />
-          </button>
         </div>
 
         {/* MIDDLE COLUMN (4 cols): Ranked Spending Categories + Monthly Pace Comparison */}
@@ -807,7 +758,6 @@ export default function DashboardPage({
                 ? transactions
                     .filter(
                       t =>
-                        t.emailOutcome !== 'declined' &&
                         t.type === 'expense' &&
                         !t.isTransfer &&
                         !t.isLoanPayment &&
@@ -822,7 +772,6 @@ export default function DashboardPage({
               const liquidInflows = isLiquid
                 ? transactions
                     .filter(t => {
-                      if (t.emailOutcome === 'declined') return false;
                       if (t.isTransfer) return t.transferToBudgetId === b.id;
                       return (
                         t.type === 'income' &&
@@ -834,7 +783,6 @@ export default function DashboardPage({
               const liquidOutflows = isLiquid
                 ? transactions
                     .filter(t => {
-                      if (t.emailOutcome === 'declined') return false;
                       if (t.isTransfer) return t.budgetId === b.id;
                       return (
                         t.type === 'expense' &&
@@ -842,16 +790,6 @@ export default function DashboardPage({
                       );
                     })
                     .reduce((s, t) => s + (Number(t.amount) || 0), 0)
-                : 0;
-
-              const liquidSummary = isLiquid
-                ? calculateLiquidAccountLedgerSummary(b, fullLedgerTransactions)
-                : null;
-              const liquidPendingHold =
-                (liquidSummary?.pendingOutflows || 0) - (liquidSummary?.pendingInflows || 0);
-
-              const liquidClearedBalance = isLiquid
-                ? Number(((Number(b.accountBalance) || 0) + liquidPendingHold).toFixed(2))
                 : 0;
 
               const cutoffDay = isCredit ? parseDayOfMonth(b.cutoffDate) : null;
@@ -955,19 +893,12 @@ export default function DashboardPage({
                     </div>
 
                     {isLiquid && (
-                      <div className="space-y-1 pt-0.5">
-                        <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-[#6B7280] dark:text-[#8C8E96] tabular-nums">
-                          <span className="text-emerald-600 dark:text-emerald-400">+{formatAmt(liquidInflows)}</span>
-                          <span className="text-rose-600 dark:text-rose-400">-{formatAmt(liquidOutflows)}</span>
-                          <span className="font-semibold text-[#0E0E11] dark:text-white">
-                            Net {liquidInflows - liquidOutflows >= 0 ? '+' : '-'}{formatAmt(Math.abs(liquidInflows - liquidOutflows))}
-                          </span>
-                        </div>
-                        {Math.abs(liquidPendingHold) > 0.01 && (
-                          <div className="text-[10px] text-amber-600 dark:text-amber-400 tabular-nums">
-                            Flotante en tránsito: {liquidPendingHold > 0 ? `-${formatAmt(liquidPendingHold)}` : `+${formatAmt(Math.abs(liquidPendingHold))}`} · Contable: {formatAmt(liquidClearedBalance)}
-                          </div>
-                        )}
+                      <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-[#6B7280] dark:text-[#8C8E96] tabular-nums pt-0.5">
+                        <span className="text-emerald-600 dark:text-emerald-400">+{formatAmt(liquidInflows)}</span>
+                        <span className="text-rose-600 dark:text-rose-400">-{formatAmt(liquidOutflows)}</span>
+                        <span className="font-semibold text-[#0E0E11] dark:text-white">
+                          Net {liquidInflows - liquidOutflows >= 0 ? '+' : '-'}{formatAmt(Math.abs(liquidInflows - liquidOutflows))}
+                        </span>
                       </div>
                     )}
 
@@ -1195,11 +1126,11 @@ export default function DashboardPage({
       </section>
 
       {/* 4. GROUPED ACTIVITY FEED */}
-      <section ref={feedSectionRef} className="space-y-4">
+      <section className="space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <span className="text-[11px] uppercase tracking-[0.08em] font-semibold text-[#6B7280] dark:text-[#8C8E96] block">
-              Recent Activity &amp; Reconciliation
+              Recent Activity
             </span>
             <h3 className="text-lg font-semibold tracking-[-0.02em] text-[#0E0E11] dark:text-white">
               Activity Feed
@@ -1214,42 +1145,6 @@ export default function DashboardPage({
               onChange={e => setFeedSearch(e.target.value)}
               className="bg-white dark:bg-[#17171A] border border-black/[0.08] dark:border-white/[0.1] rounded-full px-3.5 py-1.5 text-xs text-[#0E0E11] dark:text-white placeholder:text-[#6B7280] dark:placeholder:text-[#8C8E96] focus:outline-none focus:border-black/30 dark:focus:border-[#B9CEE8] w-48"
             />
-
-            <div className="flex p-0.5 bg-black/[0.04] dark:bg-[#17171A] rounded-full border border-black/[0.06] dark:border-white/[0.08]">
-              <button
-                type="button"
-                onClick={() => setFeedStatusFilter('all')}
-                className={`py-1 px-3 rounded-full text-xs font-medium transition cursor-pointer ${
-                  feedStatusFilter === 'all'
-                    ? 'bg-[#0E0E11] text-white dark:bg-[#B9CEE8] dark:text-[#0E0E11] font-semibold'
-                    : 'text-[#6B7280] dark:text-[#8C8E96] hover:text-[#0E0E11] dark:hover:text-white'
-                }`}
-              >
-                All
-              </button>
-              <button
-                type="button"
-                onClick={() => setFeedStatusFilter('pending')}
-                className={`py-1 px-3 rounded-full text-xs font-medium transition cursor-pointer ${
-                  feedStatusFilter === 'pending'
-                    ? 'bg-[#ECC7EC] text-[#0E0E11] font-semibold'
-                    : 'text-[#6B7280] dark:text-[#8C8E96] hover:text-[#0E0E11] dark:hover:text-white'
-                }`}
-              >
-                Flotantes
-              </button>
-              <button
-                type="button"
-                onClick={() => setFeedStatusFilter('cleared')}
-                className={`py-1 px-3 rounded-full text-xs font-medium transition cursor-pointer ${
-                  feedStatusFilter === 'cleared'
-                    ? 'bg-[#B9CEE8] text-[#0E0E11] font-semibold'
-                    : 'text-[#6B7280] dark:text-[#8C8E96] hover:text-[#0E0E11] dark:hover:text-white'
-                }`}
-              >
-                Cleared
-              </button>
-            </div>
           </div>
         </div>
 
@@ -1257,7 +1152,6 @@ export default function DashboardPage({
           {filteredFeed.length > 0 ? (
             <div className="divide-y divide-black/[0.06] dark:divide-white/[0.07]">
               {filteredFeed.slice(0, 30).map(t => {
-                const isPending = t.status === 'pending';
                 const isIncome = t.type === 'income';
                 const matchedBudget = budgets.find(b => b.id === t.budgetId);
                 const transferToBudget = t.transferToBudgetId
@@ -1292,11 +1186,6 @@ export default function DashboardPage({
                           <h5 className="text-sm font-medium text-[#0E0E11] dark:text-white truncate">
                             {displayTitle}
                           </h5>
-                          {isPending && (
-                            <span className="text-[10px] font-semibold text-amber-600 dark:text-[#ECC7EC]">
-                              · Flotante
-                            </span>
-                          )}
                           {isDebtPay && (
                             <span className="text-[10px] font-semibold text-rose-600 dark:text-rose-400">
                               · {transferToBudget?.accountType === 'loan' || matchedBudget?.accountType === 'loan' ? 'Pago Préstamo' : 'Pago Tarjeta'}
@@ -1323,11 +1212,6 @@ export default function DashboardPage({
                             </>
                           ) : null}
                         </div>
-                        {t.emailContext && (
-                          <p className="text-[11px] text-[#6B7280] dark:text-[#8C8E96] mt-0.5 truncate max-w-md">
-                            {t.emailContext}
-                          </p>
-                        )}
                       </div>
                     </div>
 
@@ -1343,15 +1227,6 @@ export default function DashboardPage({
                           }`}
                         >
                           {isPureTransfer ? '' : isIncome ? '+' : '-'} {formatAmt(t.amount)}
-                        </div>
-                        <div className="text-[10px] text-[#6B7280] dark:text-[#8C8E96] tabular-nums flex items-center justify-end gap-1">
-                          {isPending ? (
-                            'Pending'
-                          ) : (
-                            <>
-                              <CheckCircle2 className="w-2.5 h-2.5 text-emerald-500" /> Cleared
-                            </>
-                          )}
                         </div>
                       </div>
                       <ChevronRight className="w-4 h-4 text-[#6B7280] dark:text-[#8C8E96]" />
@@ -1380,7 +1255,6 @@ export default function DashboardPage({
         budgets={budgets}
         currencySymbol={displaySymbol}
         fxRateUsdToDop={activeFxRate}
-        onMarkCleared={onMarkCleared}
         onLinkTransfer={onOpenLinkTransfer}
       />
     </div>

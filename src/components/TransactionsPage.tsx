@@ -6,7 +6,6 @@ import {
   Upload,
   CreditCard,
   Landmark,
-  CheckCircle2,
   Building2,
   Wallet,
   ArrowRightLeft,
@@ -82,7 +81,6 @@ export default function TransactionsPage({
   const [useCycleFilter, setUseCycleFilter] = useState<boolean>(true);
   const [filterCategory, setFilterCategory] = useState<string>(() => localStorage.getItem('saved_tx_filter_cat') || 'All');
   const [filterType, setFilterType] = useState<string>(() => localStorage.getItem('saved_tx_filter_type') || 'All');
-  const [filterStatus, setFilterStatus] = useState<string>(() => localStorage.getItem('saved_tx_filter_status') || 'All');
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [selectedIdsForLink, setSelectedIdsForLink] = useState<string[]>([]);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -167,21 +165,15 @@ export default function TransactionsPage({
           if (t.type !== 'income' || t.isTransfer) return false;
         }
       }
-      if (filterStatus !== 'All') {
-        const st = t.status || 'cleared';
-        if (filterStatus === 'pending' && st !== 'pending') return false;
-        if (filterStatus === 'cleared' && st !== 'cleared') return false;
-      }
       return true;
     });
-  }, [transactions, budgets, filterBudgetId, filterMonth, selectedFilterBudget, selectedCardCutoffDay, useCycleFilter, filterCategory, filterType, filterStatus]);
+  }, [transactions, budgets, filterBudgetId, filterMonth, selectedFilterBudget, selectedCardCutoffDay, useCycleFilter, filterCategory, filterType]);
 
   const handleSaveFilters = () => {
     localStorage.setItem('saved_tx_filter_month', filterMonth);
     localStorage.setItem('saved_tx_filter_budget', filterBudgetId);
     localStorage.setItem('saved_tx_filter_cat', filterCategory);
     localStorage.setItem('saved_tx_filter_type', filterType);
-    localStorage.setItem('saved_tx_filter_status', filterStatus);
     if (onSelectMonth) {
       onSelectMonth(filterMonth);
     }
@@ -195,7 +187,6 @@ export default function TransactionsPage({
     setUseCycleFilter(true);
     setFilterCategory('All');
     setFilterType('All');
-    setFilterStatus('All');
     localStorage.removeItem('saved_tx_filter_month');
     localStorage.removeItem('saved_tx_filter_budget');
     localStorage.removeItem('saved_tx_filter_cat');
@@ -341,7 +332,7 @@ export default function TransactionsPage({
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
           <div>
             <label className="text-[10px] text-[#6B7280] dark:text-[#8C8E96] uppercase tracking-wider font-semibold block mb-1">
               {selectedCardCutoffDay && useCycleFilter && filterMonth !== 'All' ? 'Billing Cycle' : 'Month'}
@@ -408,21 +399,6 @@ export default function TransactionsPage({
               <option value="expense" className="bg-white dark:bg-[#17171A]">Expense</option>
               <option value="income" className="bg-white dark:bg-[#17171A]">Income</option>
               <option value="transfer" className="bg-white dark:bg-[#17171A]">Transfer</option>
-            </select>
-          </div>
-
-          <div>
-            <label className="text-[10px] text-[#6B7280] dark:text-[#8C8E96] uppercase tracking-wider font-semibold block mb-1">
-              Reconciliation
-            </label>
-            <select
-              value={filterStatus}
-              onChange={e => setFilterStatus(e.target.value)}
-              className="w-full bg-[#F3F4F6] dark:bg-[#0B0B0D] border border-black/[0.08] dark:border-white/[0.1] rounded-xl px-3 py-1.5 text-xs text-[#0E0E11] dark:text-white focus:outline-none focus:border-black/30 dark:focus:border-[#B9CEE8]"
-            >
-              <option value="All" className="bg-white dark:bg-[#17171A]">All Statuses</option>
-              <option value="pending" className="bg-white dark:bg-[#17171A]">Pending (Flotante)</option>
-              <option value="cleared" className="bg-white dark:bg-[#17171A]">Cleared</option>
             </select>
           </div>
         </div>
@@ -625,26 +601,6 @@ export default function TransactionsPage({
                             · {isCardPay ? `Aplica Ciclo ${txCycleKey}` : `Ciclo ${txCycleKey}`}
                           </span>
                         )}
-                        {t.status === 'pending' && (
-                          <span className="text-[10px] font-semibold text-amber-600 dark:text-[#ECC7EC]">
-                            · Flotante
-                          </span>
-                        )}
-                        {(!t.status || t.status === 'cleared') && (
-                          <span className="inline-flex items-center gap-1 text-[10px] text-emerald-600 dark:text-emerald-400 font-medium">
-                            <CheckCircle2 className="w-3 h-3" /> Cleared
-                          </span>
-                        )}
-                        {t.emailOutcome === 'reversed' && (
-                          <span className="text-[10px] font-semibold text-purple-600 dark:text-[#ECC7EC]">
-                            · Reversed
-                          </span>
-                        )}
-                        {t.emailOutcome === 'declined' && (
-                          <span className="text-[10px] font-semibold text-rose-600 dark:text-rose-400">
-                            · Declined
-                          </span>
-                        )}
                         {onOpenLinkTransfer && pairByTxId.has(t.id) && (
                           <button
                             type="button"
@@ -659,9 +615,9 @@ export default function TransactionsPage({
                           </button>
                         )}
                       </div>
-                      {(t.emailContext || displayNotes) && (
+                      {displayNotes && (
                         <span className="text-[11px] text-[#6B7280] dark:text-[#8C8E96] block mt-0.5 line-clamp-2 max-w-md leading-snug">
-                          {t.emailContext || displayNotes}
+                          {displayNotes}
                         </span>
                       )}
                       {(typeof t.loanPrincipalPaid === 'number' || typeof t.loanInterestPaid === 'number') && (

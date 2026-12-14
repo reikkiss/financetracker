@@ -526,7 +526,6 @@ export function getCleanTransactionDisplay(
   tx: {
     title?: string;
     notes?: string;
-    emailContext?: string;
     isTransfer?: boolean;
     isLoanPayment?: boolean;
   },
@@ -562,8 +561,7 @@ export function getCleanTransactionDisplay(
     !rawNotes ||
     /^internal\s+transfer\s+from\s+/i.test(rawNotes) ||
     normalizedNotes === rawTitle.toLowerCase() ||
-    normalizedNotes === displayTitle.toLowerCase() ||
-    (tx.emailContext ? normalizedNotes === tx.emailContext.trim().toLowerCase() : false);
+    normalizedNotes === displayTitle.toLowerCase();
 
   return {
     displayTitle: displayTitle || 'Transaction',
@@ -617,21 +615,19 @@ export function isPureInternalTransfer(
  * - Direct expenses (type === 'expense' and not an internal transfer)
  * - Transfers to pay loans or credit cards (debt service outflow)
  * - Direct loan or card payments (isLoanPayment === true)
- * Excludes declined transactions and pure internal self-transfers between liquid bank accounts.
+ * Excludes pure internal self-transfers between liquid bank accounts.
  */
 export function isRealExpenseTransaction(
   tx: {
     type?: string;
     isTransfer?: boolean;
     isLoanPayment?: boolean;
-    emailOutcome?: string;
     budgetId?: string;
     transferToBudgetId?: string;
     category?: string;
   },
   budgets: Array<{ id: string; accountType?: string; name?: string; category?: string }>
 ): boolean {
-  if (tx.emailOutcome === 'declined') return false;
   if (isDebtPaymentTransfer(tx, budgets)) return true;
   if (tx.isTransfer) return false;
   return tx.type === 'expense';
@@ -807,39 +803,6 @@ export function calculateCardInstallmentsSummary(installments?: CardInstallment[
   };
 }
 
-/**
- * Fuzzy deduplication / reconciliation helper:
- * Matches statement line items against pending flotante transactions.
- * Criteria: Account matches, within ±15% amount tolerance, within ±4 days.
- */
-export function findFuzzyPendingMatch(
-  pendingTxs: any[],
-  incoming: { budgetId?: string; amount: number; date: string; currency?: string; type?: 'income' | 'expense' },
-  excludedIds?: Set<string>
-): any | undefined {
-  const incomingDate = new Date(incoming.date || Date.now()).getTime();
-  const incomingAmt = Math.abs(incoming.amount);
-
-  return pendingTxs.find(pt => {
-    if (excludedIds && excludedIds.has(pt.id)) return false;
-    if (pt.status !== 'pending') return false;
-    if (pt.emailOutcome === 'declined') return false;
-    if (incoming.budgetId && pt.budgetId !== incoming.budgetId) return false;
-    if (incoming.type && pt.type && pt.type !== incoming.type) return false;
-
-    const ptAmt = Math.abs(pt.amount);
-    const amountDiff = Math.abs(ptAmt - incomingAmt);
-    const amountTolerance = Math.max(0.5, ptAmt * 0.15);
-    if (amountDiff > amountTolerance) return false;
-
-    const ptDate = new Date(pt.date || Date.now()).getTime();
-    const dayDiff = Math.abs(ptDate - incomingDate) / (1000 * 60 * 60 * 24);
-    if (dayDiff > 4) return false;
-
-    return true;
-  });
-}
-
 // ============================================================================
 // Smart Bank Transfer Similarity & Auto-Pairing Engine
 // ============================================================================
@@ -905,7 +868,6 @@ export function findSimilarCandidatesForTransaction<
     transferToBudgetId?: string;
     isTransfer?: boolean;
     isLoanPayment?: boolean;
-    emailOutcome?: string;
   },
   B extends { id: string; name?: string; category?: string; accountType?: string }
 >(primaryTx: T, transactions: T[], budgets: B[]): SimilarCandidateResult<T>[] {
@@ -922,7 +884,6 @@ export function findSimilarCandidatesForTransaction<
   return transactions
     .filter(t => {
       if (t.id === primaryTx.id) return false;
-      if (t.emailOutcome === 'declined') return false;
 
       if (primaryTx.isTransfer) {
         // When primary is already a transfer, allow pairing with an unlinked mirror entry
@@ -1044,7 +1005,6 @@ export function findSimilarTransferPairs<
     transferToBudgetId?: string;
     isTransfer?: boolean;
     isLoanPayment?: boolean;
-    emailOutcome?: string;
   },
   B extends { id: string; name?: string; category?: string; accountType?: string }
 >(transactions: T[], budgets: B[]): TransferMatchCandidate<T>[] {
@@ -1056,7 +1016,7 @@ export function findSimilarTransferPairs<
   });
 
   const activeTxs = transactions.filter(
-    t => t.emailOutcome !== 'declined' && Math.abs(Number(t.amount) || 0) > 0
+    t => Math.abs(Number(t.amount) || 0) > 0
   );
 
   const candidates: TransferMatchCandidate<T>[] = [];
@@ -1335,9 +1295,6 @@ export interface LiquidAccountLedgerSummary<T = any> {
   allTimeInflows: number;
   allTimeOutflows: number;
   allTimeLedgerNet: number;
-  pendingInflows: number;
-  pendingOutflows: number;
-  clearedNet: number;
   expectedBalance: number;
   drift: number;
   hasDrift: boolean;
@@ -1368,13 +1325,10 @@ export function calculateLiquidAccountLedgerSummary<
     budgetId?: string;
     transferToBudgetId?: string;
     isTransfer?: boolean;
-    status?: string;
-    emailOutcome?: string;
   }
 >(account: AccountLike, transactions: T[]): LiquidAccountLedgerSummary<T> {
   const matchedTxs = transactions
     .filter(t => {
-      if (t.emailOutcome === 'declined') return false;
       if (t.isTransfer) {
         return t.budgetId === account.id || t.transferToBudgetId === account.id;
       }
@@ -1384,31 +1338,24 @@ export function calculateLiquidAccountLedgerSummary<
 
   let inflows = 0;
   let outflows = 0;
-  let pendingIn = 0;
-  let pendingOut = 0;
   let orphanCategoryCount = 0;
 
   for (const t of matchedTxs) {
     const amt = Math.abs(Number(t.amount) || 0);
-    const isPending = t.status === 'pending';
     if (!t.isTransfer && !t.budgetId) {
       orphanCategoryCount += 1;
     }
     if (t.isTransfer) {
       if (t.transferToBudgetId === account.id) {
         inflows += amt;
-        if (isPending) pendingIn += amt;
       }
       if (t.budgetId === account.id) {
         outflows += amt;
-        if (isPending) pendingOut += amt;
       }
     } else if (t.type === 'income') {
       inflows += amt;
-      if (isPending) pendingIn += amt;
     } else {
       outflows += amt;
-      if (isPending) pendingOut += amt;
     }
   }
 
@@ -1417,9 +1364,6 @@ export function calculateLiquidAccountLedgerSummary<
   const allTimeInflows = Number(inflows.toFixed(2));
   const allTimeOutflows = Number(outflows.toFixed(2));
   const allTimeLedgerNet = Number((inflows - outflows).toFixed(2));
-  const pendingInflows = Number(pendingIn.toFixed(2));
-  const pendingOutflows = Number(pendingOut.toFixed(2));
-  const clearedNet = Number((allTimeLedgerNet - pendingInflows + pendingOutflows).toFixed(2));
   const expectedBalance = Number((openingBalance + allTimeLedgerNet).toFixed(2));
   const drift = Number((currentBalance - expectedBalance).toFixed(2));
   const hasDrift = Math.abs(drift) > 0.01;
@@ -1436,9 +1380,6 @@ export function calculateLiquidAccountLedgerSummary<
     allTimeInflows,
     allTimeOutflows,
     allTimeLedgerNet,
-    pendingInflows,
-    pendingOutflows,
-    clearedNet,
     expectedBalance,
     drift,
     hasDrift,
@@ -1485,7 +1426,6 @@ export interface CreditCardCycleSummary<T = any> {
   paymentsInWindowForCurrentTotal: number;
   cycleChargesTotal: number;
   cycleCreditsTotal: number;
-  cyclePendingChargesTotal: number;
   unrecordedBalanceDiff: number;
   currentCycleUnlistedAdjustment: number;
   statementBalanceAtCutoff: number;
@@ -1506,9 +1446,7 @@ export interface CreditCardCycleSummary<T = any> {
 export function isCreditCardRefundOrCashbackTx(tx: {
   title?: string;
   category?: string;
-  emailOutcome?: string;
 }): boolean {
-  if (tx.emailOutcome === 'reversed') return true;
   const rawLabel = `${tx.title || ''} ${tx.category || ''}`;
   return /\b(?:cashback|cash\s*back|reembolso|devoluci[oó]n|refund|nota\s+de\s+cr[eé]dito|revers[aeo]|reversi[oó]n|credit\s+memo|bonificaci[oó]n|anulaci[oó]n|descuento|ajuste|reward|puntos|exoneraci[oó]n|chargeback)\b/i.test(
     rawLabel
@@ -1546,11 +1484,9 @@ export function isCreditCardPaymentTx(
     transferToBudgetId?: string;
     isTransfer?: boolean;
     isLoanPayment?: boolean;
-    emailOutcome?: string;
   },
   card: AccountLike
 ): boolean {
-  if (tx.emailOutcome === 'declined') return false;
   if (tx.isTransfer) {
     return tx.transferToBudgetId === card.id;
   }
@@ -1597,7 +1533,6 @@ export function getCreditCardTransactionDisplayCycleKey(
     transferToBudgetId?: string;
     isTransfer?: boolean;
     isLoanPayment?: boolean;
-    emailOutcome?: string;
     statementCycle?: string;
   },
   card: AccountLike,
@@ -1621,8 +1556,6 @@ export function calculateCreditCardCycleSummary<
     transferToBudgetId?: string;
     isTransfer?: boolean;
     isLoanPayment?: boolean;
-    status?: string;
-    emailOutcome?: string;
     statementCycle?: string;
     alreadyIncludedInAnchor?: boolean;
   }
@@ -1683,7 +1616,6 @@ export function calculateCreditCardCycleSummary<
   const postCutoffPaymentsForCycle: T[] = [];
 
   for (const t of transactions) {
-    if (t.emailOutcome === 'declined') continue;
     const amt = Math.abs(Number(t.amount) || 0);
     if (amt <= 0) continue;
 
@@ -1940,12 +1872,6 @@ export function calculateCreditCardCycleSummary<
   const cycleCreditsTotal = Number(
     cardCreditsInCycle.reduce((s, t) => s + Math.abs(Number(t.amount) || 0), 0).toFixed(2)
   );
-  const cyclePendingChargesTotal = Number(
-    cardChargesInCycle
-      .filter(t => t.status === 'pending')
-      .reduce((s, t) => s + Math.abs(Number(t.amount) || 0), 0)
-      .toFixed(2)
-  );
   const cyclePaymentsTotal = Number(
     cardPaymentsInCycle.reduce((s, t) => s + Math.abs(Number(t.amount) || 0), 0).toFixed(2)
   );
@@ -1993,7 +1919,6 @@ export function calculateCreditCardCycleSummary<
       paymentsInWindowForCurrentTotal: 0,
       cycleChargesTotal,
       cycleCreditsTotal,
-      cyclePendingChargesTotal,
       unrecordedBalanceDiff,
       currentCycleUnlistedAdjustment: 0,
       statementBalanceAtCutoff: netPreCharges,
@@ -2153,7 +2078,6 @@ export function calculateCreditCardCycleSummary<
     paymentsInWindowForCurrentTotal: cleanPaymentsInWindowForCurrent,
     cycleChargesTotal,
     cycleCreditsTotal,
-    cyclePendingChargesTotal,
     unrecordedBalanceDiff,
     currentCycleUnlistedAdjustment,
     statementBalanceAtCutoff,
@@ -2193,8 +2117,6 @@ export function calculateCreditCardUsedFromAnchor<
     transferToBudgetId?: string;
     isTransfer?: boolean;
     isLoanPayment?: boolean;
-    status?: string;
-    emailOutcome?: string;
     statementCycle?: string;
     alreadyIncludedInAnchor?: boolean;
   }

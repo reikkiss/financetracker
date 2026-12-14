@@ -521,7 +521,6 @@ export default function BudgetsPage({
             const spent = transactions
               .filter(
                 t =>
-                  t.emailOutcome !== 'declined' &&
                   t.type === 'expense' &&
                   !t.isLoanPayment &&
                   !t.isTransfer &&
@@ -545,7 +544,6 @@ export default function BudgetsPage({
             // Liquid Account (Bank / Debit) metrics (selected month + all-time ledger net with openingBalance)
             const currentCashBalance = Number(b.accountBalance) || 0;
             const belongsDirectLiquid = (t: any) =>
-              t.emailOutcome !== 'declined' &&
               !t.isTransfer &&
               (t.budgetId === b.id || (!t.budgetId && (t.category || '').trim().toLowerCase() === budgetCatName.toLowerCase()));
 
@@ -553,13 +551,13 @@ export default function BudgetsPage({
               .filter(t => belongsDirectLiquid(t) && t.type === 'income')
               .reduce((s, t) => s + (Number(t.amount) || 0), 0);
             const transfersIn = transactions
-              .filter(t => t.emailOutcome !== 'declined' && t.isTransfer && t.transferToBudgetId === b.id)
+              .filter(t => t.isTransfer && t.transferToBudgetId === b.id)
               .reduce((s, t) => s + (Number(t.amount) || 0), 0);
             const directOutflows = transactions
               .filter(t => belongsDirectLiquid(t) && t.type === 'expense')
               .reduce((s, t) => s + (Number(t.amount) || 0), 0);
             const transfersOut = transactions
-              .filter(t => t.emailOutcome !== 'declined' && t.isTransfer && t.budgetId === b.id)
+              .filter(t => t.isTransfer && t.budgetId === b.id)
               .reduce((s, t) => s + (Number(t.amount) || 0), 0);
             const totalInflows = directInflows + transfersIn;
             const totalOutflows = directOutflows + transfersOut;
@@ -568,11 +566,6 @@ export default function BudgetsPage({
             const liquidSummary = isLiquidAccount
               ? calculateLiquidAccountLedgerSummary(b, fullLedgerTransactions)
               : null;
-            const pendingLiquidOutflows = liquidSummary?.pendingOutflows ?? 0;
-            const pendingLiquidInflows = liquidSummary?.pendingInflows ?? 0;
-            const clearedCashBalance = Number(
-              (currentCashBalance + pendingLiquidOutflows - pendingLiquidInflows).toFixed(2)
-            );
             const allTimeLiquidTxs = liquidSummary?.matchedTxs ?? [];
             const openingCashBalance = liquidSummary?.openingBalance ?? 0;
             const allTimeInflows = liquidSummary?.allTimeInflows ?? 0;
@@ -649,7 +642,6 @@ export default function BudgetsPage({
             const paymentsInWindowForCurrentTotal = ccSummary?.paymentsInWindowForCurrentTotal ?? 0;
             const cycleChargesTotal = ccSummary?.cycleChargesTotal ?? 0;
             const cycleCreditsTotal = ccSummary?.cycleCreditsTotal ?? 0;
-            const cyclePendingChargesTotal = ccSummary?.cyclePendingChargesTotal ?? 0;
             const cardUnrecordedBalanceDiff = ccSummary?.unrecordedBalanceDiff ?? 0;
             const currentCycleUnlistedAdjustment = ccSummary?.currentCycleUnlistedAdjustment ?? 0;
             const cardCreditsInCycle = ccSummary?.cardCreditsInCycle ?? [];
@@ -720,7 +712,6 @@ export default function BudgetsPage({
             // Related payments (including transfers targeting this credit card or loan across full ledger)
             const relatedPayments = fullLedgerTransactions.filter(
               t =>
-                t.emailOutcome !== 'declined' &&
                 (((t.budgetId === b.id || (t.category || '').toLowerCase() === budgetCatName.toLowerCase()) && t.isLoanPayment && !t.isTransfer) ||
                   (t.isTransfer && t.transferToBudgetId === b.id))
             );
@@ -944,7 +935,7 @@ export default function BudgetsPage({
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                       <div className="bg-white dark:bg-[#1f1f1f] p-2.5 rounded-xl text-center shadow-2xs border border-black/[0.03] dark:border-transparent">
                         <span className="text-[10px] text-[#86868B] block">
-                          {pendingLiquidOutflows > 0 || pendingLiquidInflows > 0 ? 'Available Balance' : 'Current Balance'}
+                          Current Balance
                         </span>
                         <span className={`text-xs font-bold tabular-nums block mt-0.5 ${currentCashBalance >= 0 ? 'text-[#248A3D] dark:text-emerald-400' : 'text-[#D70015] dark:text-rose-400'}`}>
                           {currencySymbol}{currentCashBalance.toLocaleString('en-US', { minimumFractionDigits: 2 })}
@@ -980,19 +971,6 @@ export default function BudgetsPage({
                       <div className="flex items-center justify-between bg-white dark:bg-[#1f1f1f] px-3 py-1.5 rounded-xl text-[11px] border border-black/[0.03] dark:border-transparent tabular-nums">
                         <span className="text-[#86868B]">Annual Percentage Yield (APY)</span>
                         <span className="font-bold text-[#B25000] dark:text-[#FF9F0A]">{b.apr}%</span>
-                      </div>
-                    )}
-
-                    {(pendingLiquidOutflows > 0 || pendingLiquidInflows > 0) && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 bg-[#FF9F0A]/10 border border-[#FF9F0A]/25 px-3 py-1.5 rounded-xl text-[11px] tabular-nums">
-                        <span className="text-[#B25000] dark:text-[#FF9F0A] font-medium">
-                          Flotantes (incl. en disponible):
-                          {pendingLiquidOutflows > 0 ? ` -${currencySymbol}${pendingLiquidOutflows.toLocaleString('en-US', { minimumFractionDigits: 2 })}` : ''}
-                          {pendingLiquidInflows > 0 ? ` +${currencySymbol}${pendingLiquidInflows.toLocaleString('en-US', { minimumFractionDigits: 2 })}` : ''}
-                        </span>
-                        <span className="font-semibold text-[#1D1D1F] dark:text-white">
-                          Contable (Sin flotantes): {currencySymbol}{clearedCashBalance.toLocaleString('en-US', { minimumFractionDigits: 2 })}
-                        </span>
                       </div>
                     )}
 
@@ -1072,7 +1050,6 @@ export default function BudgetsPage({
                                     </span>
                                     <span className="text-[10px] text-[#86868B] block tabular-nums">
                                       {txItem.date} • {txItem.category}
-                                      {txItem.status === 'pending' ? ' • Flotante' : ''}
                                       {isUnlinkedCat ? ' • Category match' : ''}
                                     </span>
                                   </div>
@@ -1259,11 +1236,6 @@ export default function BudgetsPage({
                             ? `${currencySymbol}${(cycleChargesTotal + currentCycleUnlistedAdjustment).toLocaleString('en-US', { minimumFractionDigits: 2 })}`
                             : `${currencySymbol}${ccCalc.baseCreditLimit.toLocaleString()}`}
                         </span>
-                        {cycleInfo && cyclePendingChargesTotal > 0 && (
-                          <span className="text-[9px] text-[#B25000] dark:text-[#FF9F0A] block tabular-nums">
-                            Flotante: {currencySymbol}{cyclePendingChargesTotal.toLocaleString('en-US', { minimumFractionDigits: 2 })}
-                          </span>
-                        )}
                       </div>
                       <div className="bg-white dark:bg-[#1f1f1f] p-2.5 rounded-xl text-center border border-black/[0.03] dark:border-transparent">
                         <span className="text-[10px] text-[#86868B] block">
@@ -1551,7 +1523,6 @@ export default function BudgetsPage({
                             ) : (
                               cycleAllTxs.map(({ tx: txItem, role }) => {
                                 const isPayment = role === 'cycle_payment' || role === 'cycle_settlement' || role === 'cycle_credit';
-                                const isPending = txItem.status === 'pending';
                                 return (
                                   <div
                                     key={`${txItem.id}_${role}`}
@@ -1562,11 +1533,6 @@ export default function BudgetsPage({
                                         <span className="font-medium text-[#1D1D1F] dark:text-zinc-200 truncate">
                                           {txItem.title}
                                         </span>
-                                        {isPending && (
-                                          <span className="px-1.5 py-0.5 rounded-full text-[9px] font-semibold bg-[#FF9F0A]/15 text-[#B25000] dark:text-[#FF9F0A] shrink-0">
-                                            Flotante
-                                          </span>
-                                        )}
                                         {role === 'cycle_payment' && (
                                           <span className="px-1.5 py-0.5 rounded-full text-[9px] font-semibold bg-[#34C759]/15 text-[#248A3D] dark:text-[#34C759] shrink-0">
                                             Pago → Este Ciclo

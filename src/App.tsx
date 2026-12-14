@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   Plus,
-  BarChart3,
   KeyRound,
   Upload,
   ArrowRightLeft,
@@ -49,7 +48,6 @@ import {
   allocateLoanPayment,
   generateLoanQuotasSchedule,
   reverseLoanPaymentOnQuotas,
-  findFuzzyPendingMatch,
   isDebtPaymentTransfer,
   isPureInternalTransfer,
   isRealExpenseTransaction,
@@ -74,8 +72,6 @@ import TransferModal from './components/TransferModal';
 import LinkTransferModal from './components/LinkTransferModal';
 import AutoLinkTransfersModal from './components/AutoLinkTransfersModal';
 import PayLoanQuotaModal, { PayLoanQuotaPayload } from './components/PayLoanQuotaModal';
-import AiAdvisorModal from './components/AiAdvisorModal';
-import { getApiUrl } from './utils/apiConfig';
 
 const app = initializeApp(firebaseConfig);
 const db = getFirestore(app, firebaseConfig.firestoreDatabaseId || 'seashore');
@@ -176,10 +172,6 @@ export interface Transaction {
   paidQuotaIds?: string[];
   isTransfer?: boolean;
   transferToBudgetId?: string;
-  status?: 'pending' | 'cleared';
-  emailId?: string;
-  emailOutcome?: 'approved' | 'declined' | 'reversed';
-  emailContext?: string;
   statementCycle?: string;
   alreadyIncludedInAnchor?: boolean;
 }
@@ -242,12 +234,6 @@ export default function App() {
   const [editingBudget, setEditingBudget] = useState<Budget | null>(null);
 
   const [isUploadStatementOpen, setIsUploadStatementOpen] = useState(false);
-
-  const [isAiOpen, setIsAiOpen] = useState(false);
-  const [aiPrompt, setAiPrompt] = useState('');
-  const [aiResult, setAiResult] = useState('');
-  const [aiError, setAiError] = useState<string | null>(null);
-  const [aiLoading, setAiLoading] = useState(false);
 
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     const saved = localStorage.getItem('app_theme');
@@ -571,7 +557,7 @@ export default function App() {
   const totalIncome = useMemo(
     () =>
       displayTransactions
-        .filter(t => t.type === 'income' && !t.isTransfer && t.emailOutcome !== 'declined')
+        .filter(t => t.type === 'income' && !t.isTransfer)
         .reduce((s, t) => s + t.amount, 0),
     [displayTransactions]
   );
@@ -604,7 +590,7 @@ export default function App() {
           map[cat] = (map[cat] || 0) + t.amount;
         }
       } else {
-        if (t.type === 'income' && !t.isTransfer && t.emailOutcome !== 'declined') {
+        if (t.type === 'income' && !t.isTransfer) {
           const cat = t.category || 'Other';
           map[cat] = (map[cat] || 0) + t.amount;
         }
@@ -617,7 +603,6 @@ export default function App() {
     if (transactions.length === 0) return [];
     const map: Record<string, { income: number; expense: number }> = {};
     transactions.forEach(t => {
-      if (t.emailOutcome === 'declined') return;
       if (isPureInternalTransfer(t, budgets)) return;
       const monthKey = t.date ? t.date.slice(0, 7) : 'Unknown';
       if (!map[monthKey]) {
@@ -659,7 +644,7 @@ export default function App() {
 
   const selectedMonthStats = useMemo(() => {
     const income = displayTransactions
-      .filter(t => t.type === 'income' && !t.isTransfer && t.emailOutcome !== 'declined')
+      .filter(t => t.type === 'income' && !t.isTransfer)
       .reduce((s, t) => s + t.amount, 0);
     const expense = displayTransactions
       .filter(t => isRealExpenseTransaction(t, budgets))
@@ -690,7 +675,7 @@ export default function App() {
   const filteredMonthsStats = useMemo(() => {
     const listWithStats = allMonthsList.map(m => {
       const monthTxs = transactions.filter(
-        t => t.emailOutcome !== 'declined' && t.date && t.date.startsWith(m.key)
+        t => t.date && t.date.startsWith(m.key)
       );
       const income = monthTxs
         .filter(t => t.type === 'income' && !t.isTransfer)
@@ -712,9 +697,6 @@ export default function App() {
     budgetList: Budget[],
     currentLedgerTxs?: Transaction[]
   ): { enrichedTx: Transaction; nextBudgets: Budget[]; touchedIds: string[] } => {
-    if (tx.emailOutcome === 'declined') {
-      return { enrichedTx: tx, nextBudgets: budgetList, touchedIds: [] };
-    }
     const amt = Math.abs(Number(tx.amount) || 0);
     if (amt <= 0) return { enrichedTx: tx, nextBudgets: budgetList, touchedIds: [] };
 
@@ -836,9 +818,6 @@ export default function App() {
     budgetList: Budget[],
     currentLedgerTxs?: Transaction[]
   ): { nextBudgets: Budget[]; touchedIds: string[] } => {
-    if (tx.emailOutcome === 'declined') {
-      return { nextBudgets: budgetList, touchedIds: [] };
-    }
     const amt = Math.abs(Number(tx.amount) || 0);
     if (amt <= 0) return { nextBudgets: budgetList, touchedIds: [] };
 
@@ -1097,8 +1076,7 @@ export default function App() {
       transferToBudgetId: toBudgetId.slice(0, 50),
       isTransfer: true,
       isLoanPayment: isPayingDebt,
-      ...(alreadyIncludedInAnchor ? { alreadyIncludedInAnchor: true } : {}),
-      status: 'cleared' as const
+      ...(alreadyIncludedInAnchor ? { alreadyIncludedInAnchor: true } : {})
     });
 
     const { enrichedTx, nextBudgets, touchedIds } = applySingleTxInMemory(newTx, budgets);
@@ -1157,10 +1135,7 @@ export default function App() {
       return base.slice(0, 500);
     })();
 
-    const combinedEmailContext = (primaryTx.emailContext || partnerTx?.emailContext || '').slice(0, 240);
     const preservedStatementCycle = (primaryTx.statementCycle || partnerTx?.statementCycle || '').slice(0, 20);
-    const resolvedStatus: 'pending' | 'cleared' =
-      primaryTx.status === 'cleared' || partnerTx?.status === 'cleared' ? 'cleared' : 'pending';
 
     const mergedTx: Transaction = stripUndefined({
       ...primaryTx,
@@ -1176,9 +1151,7 @@ export default function App() {
       transferToBudgetId: toBudgetId.slice(0, 50),
       isTransfer: true,
       isLoanPayment: toIsDebt,
-      status: resolvedStatus,
       ...(preservedStatementCycle ? { statementCycle: preservedStatementCycle } : {}),
-      ...(combinedEmailContext ? { emailContext: combinedEmailContext } : {}),
       ...(toAcc?.accountType !== 'loan'
         ? { loanPrincipalPaid: undefined, loanInterestPaid: undefined, paidQuotaIds: undefined }
         : {})
@@ -1261,10 +1234,7 @@ export default function App() {
         return base.slice(0, 500);
       })();
 
-      const combinedEmailContext = (latestPrimary.emailContext || latestPartner.emailContext || '').slice(0, 240);
       const preservedStatementCycle = (latestPrimary.statementCycle || latestPartner.statementCycle || '').slice(0, 20);
-      const resolvedStatus: 'pending' | 'cleared' =
-        latestPrimary.status === 'cleared' || latestPartner.status === 'cleared' ? 'cleared' : 'pending';
 
       const mergedTx: Transaction = stripUndefined({
         ...latestPrimary,
@@ -1280,9 +1250,7 @@ export default function App() {
         transferToBudgetId: pair.toBudgetId.slice(0, 50),
         isTransfer: true,
         isLoanPayment: toIsDebt,
-        status: resolvedStatus,
         ...(preservedStatementCycle ? { statementCycle: preservedStatementCycle } : {}),
-        ...(combinedEmailContext ? { emailContext: combinedEmailContext } : {}),
         ...(toAcc?.accountType !== 'loan'
           ? { loanPrincipalPaid: undefined, loanInterestPaid: undefined, paidQuotaIds: undefined }
           : {})
@@ -1350,93 +1318,51 @@ export default function App() {
     let workingBudgets = await ensureBudgetsForCategories(categoryTotals, budgets);
     let workingTxs = [...transactionsRef.current];
     const allTouchedIds = new Set<string>();
-    const updatedTxsMap = new Map<string, Transaction>();
-    const consumedPendingIds = new Set<string>();
-    const opsToWrite: Array<{ id: string; data: Transaction; opType: OperationType }> = [];
 
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i];
-      const baseBudgetId = r.budgetId || '';
       const stmtAmt = Math.abs(Number(r.amount) || 0);
       if (stmtAmt <= 0) continue;
 
       const isTransferTx = Boolean(r.isTransfer && r.budgetId && r.transferToBudgetId && r.budgetId !== r.transferToBudgetId);
       const incomingType: 'income' | 'expense' = isTransferTx ? 'expense' : r.type === 'income' ? 'income' : 'expense';
 
-      // Fuzzy match ONLY against explicitly pending (flotante) transactions, 1-to-1
-      const matchedPending = findFuzzyPendingMatch(
-        transactions,
-        {
-          budgetId: baseBudgetId,
-          amount: stmtAmt,
-          date: r.date || new Date().toISOString().split('T')[0],
-          type: incomingType
-        },
-        consumedPendingIds
+      const id = `tx_${baseTs}_${i}`;
+      const targetBudget = isTransferTx && r.transferToBudgetId ? workingBudgets.find(b => b.id === r.transferToBudgetId) : undefined;
+      const isDebtPay = Boolean(
+        r.isLoanPayment ||
+        (isTransferTx && targetBudget && (targetBudget.accountType === 'loan' || targetBudget.accountType === 'credit_card'))
       );
+      const newTx: Transaction = stripUndefined({
+        id,
+        userId: firebaseUser.uid,
+        title: (r.title || 'Transaction').trim().slice(0, 200),
+        amount: stmtAmt,
+        type: incomingType,
+        category: (isTransferTx ? (isDebtPay ? 'Debt Payment' : (r.category || 'Transfer')) : r.category || 'Other').trim().slice(0, 50),
+        date: (r.date || new Date().toISOString().split('T')[0]).slice(0, 20),
+        notes: (r.notes || '').trim().slice(0, 500),
+        ...(r.budgetId ? { budgetId: r.budgetId.slice(0, 50) } : {}),
+        isLoanPayment: isDebtPay,
+        isTransfer: isTransferTx,
+        ...(isTransferTx && r.transferToBudgetId ? { transferToBudgetId: r.transferToBudgetId.slice(0, 50) } : {}),
+        ...(r.statementCycle ? { statementCycle: r.statementCycle.slice(0, 20) } : {})
+      });
 
-      if (matchedPending) {
-        consumedPendingIds.add(matchedPending.id);
-        const updatedPending: Transaction = stripUndefined({
-          ...matchedPending,
-          amount: stmtAmt,
-          status: 'cleared' as const,
-          date: (r.date || matchedPending.date).slice(0, 20),
-          ...(r.category ? { category: r.category.slice(0, 50) } : {}),
-          ...(r.statementCycle ? { statementCycle: r.statementCycle.slice(0, 20) } : {})
-        });
-        const reverted = revertSingleTxInMemory(matchedPending, workingBudgets, workingTxs);
-        const txsWithoutPending = workingTxs.filter(t => t.id !== matchedPending.id);
-        const applied = applySingleTxInMemory(updatedPending, reverted.nextBudgets, txsWithoutPending);
-        workingBudgets = applied.nextBudgets;
-        workingTxs = [applied.enrichedTx, ...txsWithoutPending];
-        reverted.touchedIds.forEach(tid => allTouchedIds.add(tid));
-        applied.touchedIds.forEach(tid => allTouchedIds.add(tid));
+      const { enrichedTx, nextBudgets, touchedIds } = applySingleTxInMemory(newTx, workingBudgets, workingTxs);
+      workingBudgets = nextBudgets;
+      workingTxs = [enrichedTx, ...workingTxs];
+      touchedIds.forEach(tid => allTouchedIds.add(tid));
 
-        const cleanUpdated = stripUndefined(applied.enrichedTx);
-        updatedTxsMap.set(updatedPending.id, cleanUpdated);
-        opsToWrite.push({ id: updatedPending.id, data: cleanUpdated, opType: OperationType.UPDATE });
-      } else {
-        const id = `tx_${baseTs}_${i}`;
-        const targetBudget = isTransferTx && r.transferToBudgetId ? workingBudgets.find(b => b.id === r.transferToBudgetId) : undefined;
-        const isDebtPay = Boolean(
-          r.isLoanPayment ||
-          (isTransferTx && targetBudget && (targetBudget.accountType === 'loan' || targetBudget.accountType === 'credit_card'))
-        );
-        const newTx: Transaction = stripUndefined({
-          id,
-          userId: firebaseUser.uid,
-          title: (r.title || 'Transaction').trim().slice(0, 200),
-          amount: stmtAmt,
-          type: incomingType,
-          category: (isTransferTx ? (isDebtPay ? 'Debt Payment' : (r.category || 'Transfer')) : r.category || 'Other').trim().slice(0, 50),
-          date: (r.date || new Date().toISOString().split('T')[0]).slice(0, 20),
-          notes: (r.notes || '').trim().slice(0, 500),
-          ...(r.budgetId ? { budgetId: r.budgetId.slice(0, 50) } : {}),
-          isLoanPayment: isDebtPay,
-          isTransfer: isTransferTx,
-          status: 'cleared' as const,
-          ...(isTransferTx && r.transferToBudgetId ? { transferToBudgetId: r.transferToBudgetId.slice(0, 50) } : {}),
-          ...(r.statementCycle ? { statementCycle: r.statementCycle.slice(0, 20) } : {})
-        });
-
-        const { enrichedTx, nextBudgets, touchedIds } = applySingleTxInMemory(newTx, workingBudgets, workingTxs);
-        workingBudgets = nextBudgets;
-        workingTxs = [enrichedTx, ...workingTxs];
-        touchedIds.forEach(tid => allTouchedIds.add(tid));
-
-        const cleanCreated = stripUndefined(enrichedTx);
-        createdTxs.push(cleanCreated);
-        opsToWrite.push({ id, data: cleanCreated, opType: OperationType.CREATE });
-      }
+      createdTxs.push(stripUndefined(enrichedTx));
     }
 
     const BATCH_LIMIT = 400;
-    for (let start = 0; start < opsToWrite.length; start += BATCH_LIMIT) {
-      const slice = opsToWrite.slice(start, start + BATCH_LIMIT);
+    for (let start = 0; start < createdTxs.length; start += BATCH_LIMIT) {
+      const slice = createdTxs.slice(start, start + BATCH_LIMIT);
       const batch = writeBatch(db);
-      for (const op of slice) {
-        batch.set(doc(db, 'transactions', op.id), op.data);
+      for (const txDoc of slice) {
+        batch.set(doc(db, 'transactions', txDoc.id), txDoc);
       }
       try {
         await batch.commit();
@@ -1450,8 +1376,7 @@ export default function App() {
     }
 
     setTransactions(prev => {
-      const merged = prev.map(t => updatedTxsMap.get(t.id) || t);
-      return [...createdTxs, ...merged.filter(t => !createdTxs.some(c => c.id === t.id))].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+      return [...createdTxs, ...prev.filter(t => !createdTxs.some(c => c.id === t.id))].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
     });
   };
 
@@ -1786,8 +1711,7 @@ export default function App() {
       isLoanPayment: true,
       loanPrincipalPaid: principalPaid,
       loanInterestPaid: interestPaid,
-      paidQuotaIds: [quotaId],
-      status: 'cleared' as const
+      paidQuotaIds: [quotaId]
     });
 
     const updatedLoan: Budget = stripUndefined({
@@ -1985,8 +1909,7 @@ export default function App() {
       date: txDate.slice(0, 20),
       notes: 'Cargo por sobregiro ya reflejado en el balance usado de la tarjeta.',
       budgetId: target.id.slice(0, 50),
-      statementCycle: resolvedCycleKey.slice(0, 20),
-      status: 'cleared' as const
+      statementCycle: resolvedCycleKey.slice(0, 20)
     });
 
     try {
@@ -2094,178 +2017,6 @@ export default function App() {
       setBudgets(prev => prev.map(b => (b.id === budgetId ? updatedBudget : b)));
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`);
-    }
-  };
-
-  const handleMarkTransactionCleared = async (txId: string) => {
-    const target = transactionsRef.current.find(t => t.id === txId);
-    if (!target) return;
-    try {
-      await updateDoc(doc(db, 'transactions', txId), { status: 'cleared' });
-      setTransactions(prev => prev.map(t => (t.id === txId ? { ...t, status: 'cleared' } : t)));
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `transactions/${txId}`);
-    }
-  };
-
-  const handleAskAi = async (overridePrompt?: string) => {
-    const effectivePrompt = (overridePrompt ?? aiPrompt).trim();
-    if (!effectivePrompt || !firebaseUser || aiLoading) return;
-    setAiLoading(true);
-    setAiError(null);
-    setAiResult('');
-    try {
-      // 1. Calculate liquid cash and debt exposure across all user accounts
-      let liquidCash = 0;
-      let debtExposure = 0;
-      budgets.forEach(b => {
-        if (b.accountType === 'bank_account' || b.accountType === 'debit_account') {
-          liquidCash += Number(b.accountBalance) || 0;
-        } else if (b.accountType === 'credit_card' || b.accountType === 'loan') {
-          debtExposure += Number(b.actualUsedAmount) || 0;
-        }
-      });
-
-      // 2. Pending flotantes summary
-      const pendingTxs = displayTransactions.filter(t => t.status === 'pending' && t.emailOutcome !== 'declined');
-      const pendingSum = pendingTxs.reduce((s, t) => s + (Number(t.amount) || 0), 0);
-
-      // 3. Category spending breakdown for the current period
-      const categoryMap: Record<string, number> = {};
-      displayTransactions
-        .filter(t => isRealExpenseTransaction(t, budgets))
-        .forEach(t => {
-          const c = getTransactionExpenseCategory(t, budgets);
-          categoryMap[c] = (categoryMap[c] || 0) + (Number(t.amount) || 0);
-        });
-      const topCategories = Object.entries(categoryMap)
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, 6)
-        .map(([name, amt]) => ({
-          category: name,
-          amount: Number(amt.toFixed(2)),
-          percentage: totalExpense > 0 ? Number(((amt / totalExpense) * 100).toFixed(1)) : 0
-        }));
-
-      // 4. Build comprehensive personalized financial snapshot
-      const financialContext = {
-        user: {
-          name: currentUserProfile?.name || firebaseUser.displayName || 'User',
-          email: firebaseUser.email || '',
-          currencyCode: baseCurrencyCode,
-          currencySymbol,
-          fxRateUsdToDop,
-          monthlyBudgetLimit: currentUserProfile?.monthlyBudget || null
-        },
-        selectedPeriod: {
-          month: globalSelectedMonth,
-          label: selectedMonthName
-        },
-        cashflow: {
-          totalIncome: Number(totalIncome.toFixed(2)),
-          totalExpense: Number(totalExpense.toFixed(2)),
-          netCashflow: Number((totalIncome - totalExpense).toFixed(2)),
-          savingsRatePct: totalIncome > 0 ? Number((((totalIncome - totalExpense) / totalIncome) * 100).toFixed(1)) : 0
-        },
-        summary: {
-          totalLiquidCash: Number(liquidCash.toFixed(2)),
-          totalDebtExposure: Number(debtExposure.toFixed(2)),
-          pendingFlotantesCount: pendingTxs.length,
-          pendingFlotantesSum: Number(pendingSum.toFixed(2))
-        },
-        liquidAccounts: budgets
-          .filter(b => b.accountType === 'bank_account' || b.accountType === 'debit_account')
-          .map(b => ({
-            name: b.name || b.category,
-            type: b.accountType,
-            balance: Number(b.accountBalance || 0),
-            apr: b.apr ? `${b.apr}%` : null
-          })),
-        creditCards: budgets
-          .filter(b => b.accountType === 'credit_card')
-          .map(b => {
-            const limit = Number(b.creditLimit || b.limit || 0);
-            const used = Number(b.actualUsedAmount || 0);
-            return {
-              name: b.name || b.category,
-              creditLimit: limit,
-              actualUsedAmount: used,
-              utilizationPct: limit > 0 ? Number(((used / limit) * 100).toFixed(1)) : 0,
-              availableCredit: Math.max(0, limit - used),
-              cutoffDate: b.cutoffDate || null,
-              dueDate: b.dueDate || null,
-              softCap: b.softCap || null,
-              installments: (b.installments || []).map(i => ({
-                title: i.title,
-                totalAmount: i.totalAmount,
-                monthlyQuota: i.monthlyQuota,
-                remainingMonths: Math.max(0, (i.termMonths || 0) - (i.monthsPaid || 0))
-              }))
-            };
-          }),
-        loans: budgets
-          .filter(b => b.accountType === 'loan')
-          .map(b => ({
-            name: b.name || b.category,
-            originalPrincipal: Number(b.creditLimit || b.limit || 0),
-            remainingPrincipal: Number(b.actualUsedAmount || 0),
-            apr: b.apr ? `${b.apr}%` : null,
-            monthlyQuota: b.monthlyQuota || b.limit || null,
-            unpaidQuotasCount: (b.loanQuotas || []).filter(q => !q.isPaid).length
-          })),
-        topSpendingCategories: topCategories,
-        recentTransactions: displayTransactions
-          .filter(t => t.emailOutcome !== 'declined')
-          .slice(0, 40)
-          .map(t => {
-            const isDebtPay = isDebtPaymentTransfer(t, budgets);
-            return {
-              date: t.date,
-              title: t.title,
-              type: isDebtPay ? 'debt_payment' : t.type,
-              amount: t.amount,
-              category: getTransactionExpenseCategory(t, budgets),
-              status: t.status || 'cleared',
-              isTransfer: Boolean(t.isTransfer),
-              isDebtPayment: isDebtPay
-            };
-          })
-      };
-
-      const res = await fetch(getApiUrl('/api/ai/advice'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          prompt: effectivePrompt,
-          financialContext
-        })
-      });
-
-      const contentType = res.headers.get('content-type') || '';
-      let data: any = null;
-      if (contentType.includes('application/json')) {
-        data = await res.json();
-      } else {
-        const rawText = await res.text();
-        console.warn('Non-JSON response from AI endpoint:', res.status, rawText.slice(0, 150));
-        setAiError(
-          res.status === 502 || res.status === 503 || res.status === 504 || rawText.includes('warmup')
-            ? 'The AI advisor service is warming up or busy. Please try again in a few seconds.'
-            : 'Unable to reach the AI Financial Advisor service right now. Please try again.'
-        );
-        return;
-      }
-
-      if (data?.ok === false || data?.error) {
-        setAiError(data.error || 'Failed to generate financial insights.');
-        return;
-      }
-
-      setAiResult(data.advice || 'No response generated.');
-    } catch {
-      setAiError('Unable to reach the AI Advisor backend.');
-    } finally {
-      setAiLoading(false);
     }
   };
 
@@ -2522,14 +2273,6 @@ export default function App() {
             >
               <Upload className="w-3.5 h-3.5" /> Import Statement
             </button>
-
-            <button
-              type="button"
-              onClick={() => setIsAiOpen(true)}
-              className="px-4 py-1.5 rounded-full text-xs font-semibold bg-[#0E0E11] text-white dark:bg-[#B9CEE8] dark:text-[#0E0E11] hover:opacity-90 transition flex items-center gap-1.5 bento-press cursor-pointer whitespace-nowrap"
-            >
-              <BarChart3 className="w-3.5 h-3.5" /> Financial Review
-            </button>
           </div>
         </div>
 
@@ -2567,7 +2310,6 @@ export default function App() {
               onOpenAddBudget={() => setIsAddBudgetOpen(true)}
               onNavigateBudgets={() => setActiveTab('budgets')}
               onNavigateTransactions={() => setActiveTab('transactions')}
-              onMarkCleared={handleMarkTransactionCleared}
               onOpenLinkTransfer={(tx) => setLinkTransferState({ primary: tx, partner: null })}
             />
           )}
@@ -2680,8 +2422,7 @@ export default function App() {
             ...(txData.budgetId ? { budgetId: txData.budgetId.slice(0, 50) } : {}),
             ...(txData.statementCycle ? { statementCycle: txData.statementCycle.slice(0, 20) } : {}),
             ...(txData.alreadyIncludedInAnchor ? { alreadyIncludedInAnchor: true } : {}),
-            isLoanPayment: Boolean(txData.isLoanPayment),
-            status: 'cleared' as const
+            isLoanPayment: Boolean(txData.isLoanPayment)
           });
           const latestBudgets = await ensureBudgetsForCategories(
             { [newTx.category]: newTx.type === 'expense' ? newTx.amount : 0 },
@@ -2744,8 +2485,7 @@ export default function App() {
             alreadyIncludedInAnchor:
               updated.alreadyIncludedInAnchor !== undefined
                 ? Boolean(updated.alreadyIncludedInAnchor)
-                : editingTx.alreadyIncludedInAnchor,
-            status: updated.status || editingTx.status || 'cleared'
+                : editingTx.alreadyIncludedInAnchor
           });
           const latestBudgets = isTransferTx
             ? budgets
@@ -2989,19 +2729,6 @@ export default function App() {
         currencySymbol={currencySymbol}
         onImportTransactions={handleImportStatementTransactions}
         onOpenCreateBudget={() => setIsAddBudgetOpen(true)}
-      />
-
-      <AiAdvisorModal
-        isOpen={isAiOpen}
-        onClose={() => setIsAiOpen(false)}
-        userName={currentUserProfile?.name || firebaseUser?.displayName || 'User'}
-        currencySymbol={currencySymbol}
-        aiPrompt={aiPrompt}
-        setAiPrompt={setAiPrompt}
-        aiResult={aiResult}
-        aiError={aiError}
-        aiLoading={aiLoading}
-        onAskAi={handleAskAi}
       />
     </div>
   );
