@@ -31,6 +31,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function fieldChanged(key) {
+      return incoming().diff(existing()).affectedKeys().hasAny([key]);
+    }
+
     // Connectivity probe (read-only)
     match /test/connection {
       allow get: if true;
@@ -38,7 +42,7 @@ service cloud.firestore {
     }
 
     // --- Users (Strict PII Isolation) ---
-    function isValidUser(data) {
+    function isValidUserCreate(data) {
       return data.keys().hasAll(['id', 'name', 'email', 'avatar', 'currency', 'monthlyBudget']) &&
         data.keys().hasOnly(['id', 'name', 'email', 'avatar', 'currency', 'monthlyBudget', 'fxRateUsdToDop', 'pin']) &&
         data.id is string && isValidId(data.id) &&
@@ -51,15 +55,26 @@ service cloud.firestore {
         (!('pin' in data) || (data.pin is string && data.pin.size() <= 10));
     }
 
+    function isValidUserUpdate(data) {
+      return data.id is string && isValidId(data.id) &&
+        (!('name' in data) || !fieldChanged('name') || (data.name is string && data.name.size() <= 100)) &&
+        (!('email' in data) || !fieldChanged('email') || (data.email is string && data.email.size() <= 100)) &&
+        (!('avatar' in data) || !fieldChanged('avatar') || (data.avatar is string && data.avatar.size() <= 10)) &&
+        (!('currency' in data) || !fieldChanged('currency') || (data.currency is string && data.currency.size() <= 5)) &&
+        (!('monthlyBudget' in data) || !fieldChanged('monthlyBudget') || data.monthlyBudget is number) &&
+        (!('fxRateUsdToDop' in data) || !fieldChanged('fxRateUsdToDop') || data.fxRateUsdToDop is number) &&
+        (!('pin' in data) || !fieldChanged('pin') || (data.pin is string && data.pin.size() <= 10));
+    }
+
     match /users/{userId} {
       allow list: if false;
       allow get: if isSignedIn() && isVerifiedEmail() && isValidId(userId) && request.auth.uid == userId;
       allow create: if isSignedIn() && isVerifiedEmail() && isValidId(userId) &&
         request.auth.uid == userId &&
-        isValidUser(incoming()) &&
+        isValidUserCreate(incoming()) &&
         incoming().id == request.auth.uid;
       allow update: if isSignedIn() && isVerifiedEmail() && isValidId(userId) &&
-        isValidUser(incoming()) &&
+        isValidUserUpdate(incoming()) &&
         request.auth.uid == userId &&
         incoming().id == existing().id &&
         incoming().diff(existing()).affectedKeys().hasOnly([
@@ -71,17 +86,22 @@ service cloud.firestore {
     // --- Budgets & Shared Accounts ---
     function isBudgetOwner() {
       return existing().userId == request.auth.uid ||
-        (isVerifiedEmail() && existing().userId == request.auth.token.email);
+        (isVerifiedEmail() && (
+          existing().userId == request.auth.token.email ||
+          existing().userId == request.auth.token.email.lower()
+        ));
     }
 
     function isBudgetCollaborator() {
       return isVerifiedEmail() &&
         ('sharedWithEmails' in existing()) &&
-        existing().sharedWithEmails is list &&
-        request.auth.token.email.lower() in existing().sharedWithEmails;
+        existing().sharedWithEmails is list && (
+          request.auth.token.email in existing().sharedWithEmails ||
+          request.auth.token.email.lower() in existing().sharedWithEmails
+        );
     }
 
-    function isValidBudget(data) {
+    function isValidBudgetCreate(data) {
       return data.keys().hasAll(['id', 'userId', 'name', 'category', 'limit', 'color']) &&
         data.keys().hasOnly([
           'id', 'userId', 'ownerEmail', 'ownerName', 'sharedWithEmails',
@@ -147,15 +167,80 @@ service cloud.firestore {
         (!('order' in data) || data.order is number);
     }
 
+    function isValidBudgetUpdate(data) {
+      return data.id is string && isValidId(data.id) &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        (!('ownerEmail' in data) || !fieldChanged('ownerEmail') || (data.ownerEmail is string && data.ownerEmail.size() <= 100)) &&
+        (!('ownerName' in data) || !fieldChanged('ownerName') || (data.ownerName is string && data.ownerName.size() <= 100)) &&
+        (!('sharedWithEmails' in data) || !fieldChanged('sharedWithEmails') || (
+          data.sharedWithEmails is list &&
+          data.sharedWithEmails.size() <= 15 &&
+          (data.sharedWithEmails.size() == 0 || (data.sharedWithEmails[0] is string && data.sharedWithEmails[0].size() <= 100))
+        )) &&
+        (!('name' in data) || !fieldChanged('name') || (data.name is string && data.name.size() <= 100)) &&
+        (!('category' in data) || !fieldChanged('category') || (data.category is string && data.category.size() <= 50)) &&
+        (!('description' in data) || !fieldChanged('description') || (data.description is string && data.description.size() <= 500)) &&
+        (!('limit' in data) || !fieldChanged('limit') || data.limit is number) &&
+        (!('color' in data) || !fieldChanged('color') || (data.color is string && data.color.size() <= 20)) &&
+        (!('accountType' in data) || !fieldChanged('accountType') || (
+          data.accountType is string &&
+          data.accountType.size() <= 30 &&
+          data.accountType in ['standard', 'credit_card', 'loan', 'bank_account', 'debit_account']
+        )) &&
+        (!('apr' in data) || !fieldChanged('apr') || data.apr is number) &&
+        (!('creditLimit' in data) || !fieldChanged('creditLimit') || data.creditLimit is number) &&
+        (!('overdraftPercentage' in data) || !fieldChanged('overdraftPercentage') || data.overdraftPercentage is number) &&
+        (!('actualUsedAmount' in data) || !fieldChanged('actualUsedAmount') || data.actualUsedAmount is number) &&
+        (!('softCap' in data) || !fieldChanged('softCap') || data.softCap is number) &&
+        (!('softCapUsd' in data) || !fieldChanged('softCapUsd') || data.softCapUsd is number) &&
+        (!('installments' in data) || !fieldChanged('installments') || (
+          data.installments is list &&
+          data.installments.size() <= 100 &&
+          (data.installments.size() == 0 || data.installments[0] is map)
+        )) &&
+        (!('extraExpenses' in data) || !fieldChanged('extraExpenses') || data.extraExpenses is number) &&
+        (!('items' in data) || !fieldChanged('items') || (
+          data.items is list &&
+          data.items.size() <= 200 &&
+          (data.items.size() == 0 || data.items[0] is map)
+        )) &&
+        (!('loanTermMonths' in data) || !fieldChanged('loanTermMonths') || data.loanTermMonths is number) &&
+        (!('loanStartDate' in data) || !fieldChanged('loanStartDate') || (data.loanStartDate is string && data.loanStartDate.size() <= 20)) &&
+        (!('loanCalcMethod' in data) || !fieldChanged('loanCalcMethod') || (data.loanCalcMethod is string && data.loanCalcMethod.size() <= 20)) &&
+        (!('loanRatePeriod' in data) || !fieldChanged('loanRatePeriod') || (data.loanRatePeriod is string && data.loanRatePeriod.size() <= 20)) &&
+        (!('monthlyQuota' in data) || !fieldChanged('monthlyQuota') || data.monthlyQuota is number) &&
+        (!('loanQuotas' in data) || !fieldChanged('loanQuotas') || (
+          data.loanQuotas is list &&
+          data.loanQuotas.size() <= 600 &&
+          (data.loanQuotas.size() == 0 || data.loanQuotas[0] is map)
+        )) &&
+        (!('accountBalance' in data) || !fieldChanged('accountBalance') || data.accountBalance is number) &&
+        (!('openingBalance' in data) || !fieldChanged('openingBalance') || data.openingBalance is number) &&
+        (!('balanceAnchorDate' in data) || !fieldChanged('balanceAnchorDate') || (data.balanceAnchorDate is string && data.balanceAnchorDate.size() <= 20)) &&
+        (!('cutoffDate' in data) || !fieldChanged('cutoffDate') || (data.cutoffDate is string && data.cutoffDate.size() <= 40)) &&
+        (!('dueDate' in data) || !fieldChanged('dueDate') || (data.dueDate is string && data.dueDate.size() <= 40)) &&
+        (!('trackingStartCycle' in data) || !fieldChanged('trackingStartCycle') || (data.trackingStartCycle is string && data.trackingStartCycle.size() <= 20)) &&
+        (!('order' in data) || !fieldChanged('order') || data.order is number);
+    }
+
     match /budgets/{budgetId} {
-      allow list: if isSignedIn() && (isBudgetOwner() || isBudgetCollaborator());
+      // Simplified list condition so Firestore's static query planner proves both userId and array-contains sharedWithEmails queries
+      allow list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        (isVerifiedEmail() && (
+          resource.data.userId == request.auth.token.email ||
+          resource.data.userId == request.auth.token.email.lower() ||
+          request.auth.token.email in resource.data.sharedWithEmails ||
+          request.auth.token.email.lower() in resource.data.sharedWithEmails
+        ))
+      );
       allow get: if isSignedIn() && isValidId(budgetId) && (isBudgetOwner() || isBudgetCollaborator());
       allow create: if isSignedIn() && isVerifiedEmail() && isValidId(budgetId) &&
-        isValidBudget(incoming()) &&
+        isValidBudgetCreate(incoming()) &&
         incoming().id == budgetId &&
         incoming().userId == request.auth.uid;
       allow update: if isSignedIn() && isVerifiedEmail() && isValidId(budgetId) &&
-        isValidBudget(incoming()) &&
+        isValidBudgetUpdate(incoming()) &&
         incoming().id == existing().id &&
         incoming().userId == existing().userId && (
           // Action 1: Owner full account/sharing update
@@ -177,6 +262,7 @@ service cloud.firestore {
           // Action 3: Collaborator removes only their own email to leave shared account
           (isBudgetCollaborator() &&
             ('sharedWithEmails' in incoming()) &&
+            !(request.auth.token.email in incoming().sharedWithEmails) &&
             !(request.auth.token.email.lower() in incoming().sharedWithEmails) &&
             incoming().sharedWithEmails.size() == existing().sharedWithEmails.size() - 1 &&
             incoming().diff(existing()).affectedKeys().hasOnly(['sharedWithEmails']))
@@ -187,28 +273,40 @@ service cloud.firestore {
     // --- Transactions (Owner + Shared Account Collaborators) ---
     function isTxOwner() {
       return existing().userId == request.auth.uid ||
-        (isVerifiedEmail() && existing().userId == request.auth.token.email);
+        (isVerifiedEmail() && (
+          existing().userId == request.auth.token.email ||
+          existing().userId == request.auth.token.email.lower()
+        ));
     }
 
     function isTxShared() {
       return isVerifiedEmail() &&
         ('sharedWithEmails' in existing()) &&
-        existing().sharedWithEmails is list &&
-        request.auth.token.email.lower() in existing().sharedWithEmails;
+        existing().sharedWithEmails is list && (
+          request.auth.token.email in existing().sharedWithEmails ||
+          request.auth.token.email.lower() in existing().sharedWithEmails
+        );
     }
 
     function canAccessBudget(bId) {
       return isValidId(bId) &&
         exists(/databases/$(database)/documents/budgets/$(bId)) && (
           get(/databases/$(database)/documents/budgets/$(bId)).data.userId == request.auth.uid ||
-          (isVerifiedEmail() &&
-            ('sharedWithEmails' in get(/databases/$(database)/documents/budgets/$(bId)).data) &&
-            get(/databases/$(database)/documents/budgets/$(bId)).data.sharedWithEmails is list &&
-            request.auth.token.email.lower() in get(/databases/$(database)/documents/budgets/$(bId)).data.sharedWithEmails)
+          (isVerifiedEmail() && (
+            get(/databases/$(database)/documents/budgets/$(bId)).data.userId == request.auth.token.email ||
+            get(/databases/$(database)/documents/budgets/$(bId)).data.userId == request.auth.token.email.lower() ||
+            (
+              ('sharedWithEmails' in get(/databases/$(database)/documents/budgets/$(bId)).data) &&
+              get(/databases/$(database)/documents/budgets/$(bId)).data.sharedWithEmails is list && (
+                request.auth.token.email in get(/databases/$(database)/documents/budgets/$(bId)).data.sharedWithEmails ||
+                request.auth.token.email.lower() in get(/databases/$(database)/documents/budgets/$(bId)).data.sharedWithEmails
+              )
+            )
+          ))
         );
     }
 
-    function isValidTransaction(data) {
+    function isValidTransactionCreate(data) {
       return data.keys().hasAll(['id', 'userId', 'title', 'amount', 'type', 'category', 'date']) &&
         data.keys().hasOnly([
           'id', 'userId', 'createdByUserId', 'createdByEmail', 'createdByName', 'sharedWithEmails',
@@ -247,24 +345,62 @@ service cloud.firestore {
         (!('alreadyIncludedInAnchor' in data) || data.alreadyIncludedInAnchor is bool);
     }
 
+    function isValidTransactionUpdate(data) {
+      return data.id is string && isValidId(data.id) &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        (!('sharedWithEmails' in data) || !fieldChanged('sharedWithEmails') || (
+          data.sharedWithEmails is list &&
+          data.sharedWithEmails.size() <= 16 &&
+          (data.sharedWithEmails.size() == 0 || (data.sharedWithEmails[0] is string && data.sharedWithEmails[0].size() <= 100))
+        )) &&
+        (!('title' in data) || !fieldChanged('title') || (data.title is string && data.title.size() <= 200)) &&
+        (!('amount' in data) || !fieldChanged('amount') || data.amount is number) &&
+        (!('type' in data) || !fieldChanged('type') || (data.type is string && data.type.size() <= 20 && data.type in ['income', 'expense'])) &&
+        (!('category' in data) || !fieldChanged('category') || (data.category is string && data.category.size() <= 50)) &&
+        (!('date' in data) || !fieldChanged('date') || (data.date is string && data.date.size() <= 20)) &&
+        (!('notes' in data) || !fieldChanged('notes') || (data.notes is string && data.notes.size() <= 500)) &&
+        (!('budgetId' in data) || !fieldChanged('budgetId') || (data.budgetId is string && isValidId(data.budgetId) && data.budgetId.size() <= 50)) &&
+        (!('isLoanPayment' in data) || !fieldChanged('isLoanPayment') || data.isLoanPayment is bool) &&
+        (!('loanPrincipalPaid' in data) || !fieldChanged('loanPrincipalPaid') || data.loanPrincipalPaid is number) &&
+        (!('loanInterestPaid' in data) || !fieldChanged('loanInterestPaid') || data.loanInterestPaid is number) &&
+        (!('paidQuotaIds' in data) || !fieldChanged('paidQuotaIds') || (
+          data.paidQuotaIds is list &&
+          data.paidQuotaIds.size() <= 600 &&
+          (data.paidQuotaIds.size() == 0 || (data.paidQuotaIds[0] is string && data.paidQuotaIds[0].size() <= 64))
+        )) &&
+        (!('isTransfer' in data) || !fieldChanged('isTransfer') || data.isTransfer is bool) &&
+        (!('transferToBudgetId' in data) || !fieldChanged('transferToBudgetId') || (data.transferToBudgetId is string && isValidId(data.transferToBudgetId) && data.transferToBudgetId.size() <= 50)) &&
+        (!('statementCycle' in data) || !fieldChanged('statementCycle') || (data.statementCycle is string && data.statementCycle.size() <= 20)) &&
+        (!('alreadyIncludedInAnchor' in data) || !fieldChanged('alreadyIncludedInAnchor') || data.alreadyIncludedInAnchor is bool);
+    }
+
     match /transactions/{txId} {
-      allow list: if isSignedIn() && (isTxOwner() || isTxShared());
+      // Simplified list condition so Firestore's static query planner proves both userId and array-contains sharedWithEmails queries
+      allow list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        (isVerifiedEmail() && (
+          resource.data.userId == request.auth.token.email ||
+          resource.data.userId == request.auth.token.email.lower() ||
+          request.auth.token.email in resource.data.sharedWithEmails ||
+          request.auth.token.email.lower() in resource.data.sharedWithEmails
+        ))
+      );
       allow get: if isSignedIn() && isValidId(txId) && (isTxOwner() || isTxShared());
       allow create: if isSignedIn() && isVerifiedEmail() && isValidId(txId) &&
-        isValidTransaction(incoming()) &&
+        isValidTransactionCreate(incoming()) &&
         incoming().id == txId &&
         incoming().userId == request.auth.uid &&
         (!('createdByUserId' in incoming()) || incoming().createdByUserId == request.auth.uid) &&
         (!('budgetId' in incoming()) || canAccessBudget(incoming().budgetId)) &&
         (!('transferToBudgetId' in incoming()) || canAccessBudget(incoming().transferToBudgetId));
       allow update: if isSignedIn() && isVerifiedEmail() && isValidId(txId) &&
-        isValidTransaction(incoming()) &&
+        isValidTransactionUpdate(incoming()) &&
         incoming().id == existing().id &&
         incoming().userId == existing().userId && (
           // Action 1: Transaction creator or shared member updates fields or syncs sharing list
           ((isTxOwner() || isTxShared()) &&
-            (!('budgetId' in incoming()) || canAccessBudget(incoming().budgetId)) &&
-            (!('transferToBudgetId' in incoming()) || canAccessBudget(incoming().transferToBudgetId)) &&
+            (!('budgetId' in incoming()) || !fieldChanged('budgetId') || canAccessBudget(incoming().budgetId)) &&
+            (!('transferToBudgetId' in incoming()) || !fieldChanged('transferToBudgetId') || canAccessBudget(incoming().transferToBudgetId)) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'sharedWithEmails', 'title', 'amount', 'type', 'category', 'date', 'notes', 'budgetId',
               'isLoanPayment', 'loanPrincipalPaid', 'loanInterestPaid', 'paidQuotaIds',
@@ -273,6 +409,7 @@ service cloud.firestore {
           // Action 2: Shared member removes only their own email when leaving a shared account
           (isTxShared() &&
             ('sharedWithEmails' in incoming()) &&
+            !(request.auth.token.email in incoming().sharedWithEmails) &&
             !(request.auth.token.email.lower() in incoming().sharedWithEmails) &&
             incoming().sharedWithEmails.size() == existing().sharedWithEmails.size() - 1 &&
             incoming().diff(existing()).affectedKeys().hasOnly(['sharedWithEmails']))

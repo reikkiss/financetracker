@@ -35,6 +35,7 @@ export default function SettingsPage({
   const [fxRateInput, setFxRateInput] = useState(String(currentUserProfile?.fxRateUsdToDop || 60.5));
   const [saving, setSaving] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [deletingAccount, setDeletingAccount] = useState(false);
@@ -45,20 +46,22 @@ export default function SettingsPage({
     if (!firebaseUser) return;
     setSaving(true);
     setSuccessMsg('');
+    setErrorMsg(null);
     try {
       const userRef = doc(db, 'users', firebaseUser.uid);
       const parsedFx = parseFloat(fxRateInput);
       const updated = {
-        name,
-        avatar,
-        currency,
+        name: (name.trim() || 'Finance User').slice(0, 100),
+        avatar: (avatar.trim() || 'BL').slice(0, 10),
+        currency: (currency || 'USD').slice(0, 5),
         fxRateUsdToDop: !isNaN(parsedFx) && parsedFx > 0 ? Number(parsedFx.toFixed(2)) : 60.5
       };
       await updateDoc(userRef, updated);
       setCurrentUserProfile({ ...currentUserProfile, ...updated });
       setSuccessMsg('Profile preferences saved.');
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error updating profile:', err);
+      setErrorMsg(err?.message || 'Failed to save profile preferences.');
     } finally {
       setSaving(false);
     }
@@ -81,12 +84,18 @@ export default function SettingsPage({
             {successMsg}
           </div>
         )}
+        {errorMsg && (
+          <div className="bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-300 p-3 rounded-2xl text-xs font-medium">
+            {errorMsg}
+          </div>
+        )}
 
         <form onSubmit={handleSaveProfile} className="space-y-4">
           <div>
             <label className="text-[11px] text-[#6B7280] dark:text-[#8C8E96] block mb-1">Display Name</label>
             <input
               type="text"
+              maxLength={100}
               value={name}
               onChange={e => setName(e.target.value)}
               className="w-full bg-[#F3F4F6] dark:bg-[#0B0B0D] border border-black/[0.08] dark:border-white/[0.1] rounded-xl px-3.5 py-2.5 text-xs text-[#0E0E11] dark:text-white focus:outline-none focus:border-black/30 dark:focus:border-[#B9CEE8]"

@@ -7,7 +7,9 @@ import {
   Calendar,
   Sun,
   Moon,
-  ChevronDown
+  ChevronDown,
+  AlertCircle,
+  X
 } from 'lucide-react';
 
 import { initializeApp } from 'firebase/app';
@@ -35,6 +37,7 @@ import {
   where,
   limit,
   onSnapshot,
+  deleteField,
   DocumentReference
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
@@ -111,8 +114,8 @@ interface FirestoreErrorInfo {
   };
 }
 
-function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
-  const errInfo: FirestoreErrorInfo = {
+function buildFirestoreErrorInfo(error: unknown, operationType: OperationType, path: string | null): FirestoreErrorInfo {
+  return {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
       userId: auth.currentUser?.uid,
@@ -128,8 +131,31 @@ function handleFirestoreError(error: unknown, operationType: OperationType, path
     operationType,
     path
   };
+}
+
+function formatReadableErrorMessage(error: unknown, fallback: string): string {
+  const raw = error instanceof Error ? error.message : String(error || '');
+  if (raw.includes('Missing or insufficient permissions') || raw.includes('permission-denied')) {
+    return `${fallback} (Missing or insufficient Firestore permissions.)`;
+  }
+  if (raw.includes('failed-precondition') || raw.includes('requires an index')) {
+    return `${fallback} (A Firestore index is required or still building.)`;
+  }
+  if (raw.includes('client is offline') || raw.includes('unavailable')) {
+    return `${fallback} (Network unavailable — check your connection.)`;
+  }
+  return fallback;
+}
+
+function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null): never {
+  const errInfo = buildFirestoreErrorInfo(error, operationType, path);
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
+}
+
+function logFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
+  const errInfo = buildFirestoreErrorInfo(error, operationType, path);
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
 }
 
 function stripUndefined<T extends Record<string, any>>(obj: T): T {
@@ -140,6 +166,85 @@ function stripUndefined<T extends Record<string, any>>(obj: T): T {
     }
   }
   return clean as T;
+}
+
+function buildTxUpdatePatch(prevTx: Transaction, nextTx: Transaction): Record<string, any> {
+  const patch: Record<string, any> = {
+    title: nextTx.title,
+    amount: nextTx.amount,
+    type: nextTx.type,
+    category: nextTx.category,
+    date: nextTx.date,
+    isLoanPayment: Boolean(nextTx.isLoanPayment),
+    isTransfer: Boolean(nextTx.isTransfer)
+  };
+  const optionalKeys: Array<keyof Transaction> = [
+    'sharedWithEmails',
+    'notes',
+    'budgetId',
+    'transferToBudgetId',
+    'statementCycle',
+    'alreadyIncludedInAnchor',
+    'loanPrincipalPaid',
+    'loanInterestPaid',
+    'paidQuotaIds'
+  ];
+  for (const key of optionalKeys) {
+    const val = nextTx[key];
+    if (val !== undefined) {
+      patch[key] = val;
+    } else if (prevTx[key] !== undefined) {
+      patch[key] = deleteField();
+    }
+  }
+  return patch;
+}
+
+function buildBudgetOwnerUpdatePatch(prevBudget: Budget, nextBudget: Budget): Record<string, any> {
+  const patch: Record<string, any> = {
+    name: nextBudget.name,
+    category: nextBudget.category,
+    description: nextBudget.description ?? '',
+    limit: nextBudget.limit,
+    color: nextBudget.color,
+    accountType: nextBudget.accountType || 'standard',
+    order: nextBudget.order ?? 0,
+    extraExpenses: nextBudget.extraExpenses ?? 0,
+    items: nextBudget.items ?? []
+  };
+  const optionalKeys: Array<keyof Budget> = [
+    'ownerEmail',
+    'ownerName',
+    'sharedWithEmails',
+    'apr',
+    'creditLimit',
+    'overdraftPercentage',
+    'actualUsedAmount',
+    'softCap',
+    'softCapUsd',
+    'installments',
+    'loanTermMonths',
+    'loanStartDate',
+    'loanCalcMethod',
+    'loanRatePeriod',
+    'monthlyQuota',
+    'loanQuotas',
+    'accountBalance',
+    'openingBalance',
+    'balanceAnchorDate',
+    'cutoffDate',
+    'dueDate',
+    'trackingStartCycle'
+  ];
+  for (const key of optionalKeys) {
+    const val = nextBudget[key];
+    if (val !== undefined) {
+      patch[key] = val;
+    } else if (prevBudget[key] !== undefined) {
+      patch[key] = deleteField();
+    }
+  }
+  return patch;
 }
 
 async function testConnection() {
@@ -210,6 +315,7 @@ export default function App() {
   const [authLoading, setAuthLoading] = useState(true);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [appError, setAppError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'dashboard' | 'stats' | 'budgets' | 'transactions' | 'settings'>('dashboard');
 
   // Data states (strictly from Firestore)
@@ -298,16 +404,34 @@ export default function App() {
     });
   }, []);
 
+  const reportAndThrowFirestoreError = useCallback(
+    (error: unknown, operationType: OperationType, path: string | null, friendlyFallback: string): never => {
+      setAppError(formatReadableErrorMessage(error, friendlyFallback));
+      return handleFirestoreError(error, operationType, path);
+    },
+    []
+  );
+
+  const reportNonFatalFirestoreError = useCallback(
+    (error: unknown, operationType: OperationType, path: string | null, friendlyFallback: string) => {
+      logFirestoreError(error, operationType, path);
+      setAppError(formatReadableErrorMessage(error, friendlyFallback));
+    },
+    []
+  );
+
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       autoHealedCardsSessionRef.current.clear();
+      setAuthError(null);
+      setAppError(null);
       setFirebaseUser(user);
       if (user) {
         try {
           await loadOrCreateUserProfile(user);
         } catch (err) {
           console.error('Failed to initialize user session:', err);
-          setAuthError('Unable to load your profile data. Please refresh and try again.');
+          setAppError(prev => prev || formatReadableErrorMessage(err, 'Unable to load your profile data. Please refresh and try again.'));
         }
       } else {
         setCurrentUserProfile(null);
@@ -338,10 +462,10 @@ export default function App() {
         await setDoc(userRef, newProfile);
         setCurrentUserProfile(newProfile);
       }
-      await fetchUserData(user.uid, user.email, Boolean(user.emailVerified));
     } catch (err) {
       handleFirestoreError(err, OperationType.GET, `users/${user.uid}`);
     }
+    await fetchUserData(user.uid, user.email, Boolean(user.emailVerified));
   };
 
   const reconcileInitialOwnedCards = useCallback((budgetList: Budget[], txList: Transaction[], userId: string): Budget[] => {
@@ -393,38 +517,57 @@ export default function App() {
 
   const fetchUserData = async (userId: string, userEmail?: string | null, emailVerified = true) => {
     const cleanEmail = normalizeEmail(userEmail);
-    try {
-      const queries: Array<Promise<any>> = [
-        getDocs(query(collection(db, 'transactions'), where('userId', '==', userId), limit(1000))),
-        getDocs(query(collection(db, 'budgets'), where('userId', '==', userId), limit(500)))
-      ];
-      if (cleanEmail && emailVerified) {
-        queries.push(
-          getDocs(query(collection(db, 'transactions'), where('sharedWithEmails', 'array-contains', cleanEmail), limit(1000))),
-          getDocs(query(collection(db, 'budgets'), where('sharedWithEmails', 'array-contains', cleanEmail), limit(500)))
-        );
-      }
-      const results = await Promise.all(queries);
-      const ownedTxSnap = results[0];
-      const ownedBudgetSnap = results[1];
-      const sharedTxSnap = results[2];
-      const sharedBudgetSnap = results[3];
+    const hasShared = Boolean(cleanEmail && emailVerified);
 
-      const txMap = new Map<string, Transaction>();
-      ownedTxSnap.docs.forEach((d: any) => txMap.set(d.id, { id: d.id, ...d.data() } as Transaction));
-      sharedTxSnap?.docs.forEach((d: any) => txMap.set(d.id, { id: d.id, ...d.data() } as Transaction));
-      const fetchedTxs = Array.from(txMap.values()).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
-      setTransactions(fetchedTxs);
+    const settled = await Promise.allSettled([
+      getDocs(query(collection(db, 'transactions'), where('userId', '==', userId), limit(1000))),
+      getDocs(query(collection(db, 'budgets'), where('userId', '==', userId), limit(500))),
+      ...(hasShared
+        ? [
+            getDocs(query(collection(db, 'transactions'), where('sharedWithEmails', 'array-contains', cleanEmail), limit(1000))),
+            getDocs(query(collection(db, 'budgets'), where('sharedWithEmails', 'array-contains', cleanEmail), limit(500)))
+          ]
+        : [])
+    ]);
 
-      const budgetMap = new Map<string, Budget>();
-      ownedBudgetSnap.docs.forEach((d: any) => budgetMap.set(d.id, { id: d.id, ...d.data() } as Budget));
-      sharedBudgetSnap?.docs.forEach((d: any) => budgetMap.set(d.id, { id: d.id, ...d.data() } as Budget));
-      const sortedBudgets = sortBudgetsForUser(Array.from(budgetMap.values()), userId);
-      const reconciledBudgets = reconcileInitialOwnedCards(sortedBudgets, fetchedTxs, userId);
-      setBudgets(reconciledBudgets);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.LIST, 'transactions/budgets');
+    const ownedTxRes = settled[0];
+    const ownedBudgetRes = settled[1];
+    const sharedTxRes = hasShared ? settled[2] : null;
+    const sharedBudgetRes = hasShared ? settled[3] : null;
+
+    if (ownedTxRes.status === 'rejected') {
+      reportNonFatalFirestoreError(ownedTxRes.reason, OperationType.LIST, 'transactions', 'Could not load your transactions.');
     }
+    if (ownedBudgetRes.status === 'rejected') {
+      reportNonFatalFirestoreError(ownedBudgetRes.reason, OperationType.LIST, 'budgets', 'Could not load your accounts and budgets.');
+    }
+    if (sharedTxRes?.status === 'rejected') {
+      reportNonFatalFirestoreError(sharedTxRes.reason, OperationType.LIST, 'transactions (shared)', 'Could not load shared transactions.');
+    }
+    if (sharedBudgetRes?.status === 'rejected') {
+      reportNonFatalFirestoreError(sharedBudgetRes.reason, OperationType.LIST, 'budgets (shared)', 'Could not load shared accounts.');
+    }
+
+    const txMap = new Map<string, Transaction>();
+    if (ownedTxRes.status === 'fulfilled') {
+      ownedTxRes.value.docs.forEach((d: any) => txMap.set(d.id, { id: d.id, ...d.data() } as Transaction));
+    }
+    if (sharedTxRes && sharedTxRes.status === 'fulfilled') {
+      sharedTxRes.value.docs.forEach((d: any) => txMap.set(d.id, { id: d.id, ...d.data() } as Transaction));
+    }
+    const fetchedTxs = Array.from(txMap.values()).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    setTransactions(fetchedTxs);
+
+    const budgetMap = new Map<string, Budget>();
+    if (ownedBudgetRes.status === 'fulfilled') {
+      ownedBudgetRes.value.docs.forEach((d: any) => budgetMap.set(d.id, { id: d.id, ...d.data() } as Budget));
+    }
+    if (sharedBudgetRes && sharedBudgetRes.status === 'fulfilled') {
+      sharedBudgetRes.value.docs.forEach((d: any) => budgetMap.set(d.id, { id: d.id, ...d.data() } as Budget));
+    }
+    const sortedBudgets = sortBudgetsForUser(Array.from(budgetMap.values()), userId);
+    const reconciledBudgets = reconcileInitialOwnedCards(sortedBudgets, fetchedTxs, userId);
+    setBudgets(reconciledBudgets);
   };
 
   // Real-time synchronization across shared accounts and shared transactions
@@ -468,7 +611,7 @@ export default function App() {
           flushTxs();
         },
         err => {
-          console.warn('Owned transactions listener error:', err);
+          reportNonFatalFirestoreError(err, OperationType.LIST, 'transactions (listener)', 'Live sync issue for your transactions.');
         }
       )
     );
@@ -482,7 +625,7 @@ export default function App() {
           flushBudgets();
         },
         err => {
-          console.warn('Owned budgets listener error:', err);
+          reportNonFatalFirestoreError(err, OperationType.LIST, 'budgets (listener)', 'Live sync issue for your accounts.');
         }
       )
     );
@@ -498,7 +641,7 @@ export default function App() {
             }
           },
           err => {
-            console.warn('Shared transactions listener error:', err);
+            reportNonFatalFirestoreError(err, OperationType.LIST, 'transactions (shared listener)', 'Could not sync shared transactions.');
           }
         )
       );
@@ -513,7 +656,7 @@ export default function App() {
             }
           },
           err => {
-            console.warn('Shared budgets listener error:', err);
+            reportNonFatalFirestoreError(err, OperationType.LIST, 'budgets (shared listener)', 'Could not sync shared accounts.');
           }
         )
       );
@@ -522,7 +665,7 @@ export default function App() {
     return () => {
       unsubs.forEach(u => u());
     };
-  }, [firebaseUser?.uid, firebaseUser?.email, firebaseUser?.emailVerified, sortBudgetsForUser]);
+  }, [firebaseUser?.uid, firebaseUser?.email, firebaseUser?.emailVerified, sortBudgetsForUser, reportNonFatalFirestoreError]);
 
   const handleGoogleSignIn = async () => {
     if (isLoggingIn) return;
@@ -1129,7 +1272,7 @@ export default function App() {
       try {
         await batch.commit();
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `transactions/sync_sharing_${budgetId}`);
+        reportAndThrowFirestoreError(err, OperationType.UPDATE, `transactions/sync_sharing_${budgetId}`, 'Failed to sync sharing permissions on transactions.');
       }
     }
 
@@ -1164,7 +1307,7 @@ export default function App() {
       try {
         await batch.commit();
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `transactions/leave_${budgetId}`);
+        reportNonFatalFirestoreError(err, OperationType.UPDATE, `transactions/leave_${budgetId}`, 'Could not leave shared transactions.');
         return;
       }
     }
@@ -1172,7 +1315,7 @@ export default function App() {
     try {
       await updateDoc(doc(db, 'budgets', budgetId), { sharedWithEmails: nextShared });
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`);
+      reportNonFatalFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`, 'Could not leave shared account.');
       return;
     }
 
@@ -1208,7 +1351,7 @@ export default function App() {
       try {
         await updateDoc(doc(db, 'budgets', budgetId), patch);
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`);
+        reportNonFatalFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`, 'Could not update account balance.');
       }
     }
     setBudgets(updatedBudgets);
@@ -1258,7 +1401,7 @@ export default function App() {
         await setDoc(doc(db, 'budgets', id), created);
         newBudgets.push(created);
       } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, `budgets/${id}`);
+        reportAndThrowFirestoreError(err, OperationType.CREATE, `budgets/${id}`, 'Could not auto-create category budget.');
       }
     }
 
@@ -1293,8 +1436,10 @@ export default function App() {
     // Delete document from Firestore
     try {
       await deleteDoc(doc(db, 'transactions', id));
-    } catch (err) {
-      console.warn(`Firestore deleteDoc encountered an issue for transactions/${id}:`, err);
+    } catch (err: any) {
+      if (err?.code !== 'not-found') {
+        reportNonFatalFirestoreError(err, OperationType.DELETE, `transactions/${id}`, 'Could not delete transaction from the database.');
+      }
     }
   };
 
@@ -1367,8 +1512,7 @@ export default function App() {
     try {
       await setDoc(doc(db, 'transactions', id), stripUndefined(enrichedTx));
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `transactions/${id}`);
-      return;
+      reportAndThrowFirestoreError(err, OperationType.CREATE, `transactions/${id}`, 'Could not create transfer.');
     }
     if (touchedIds.length > 0) {
       await persistTouchedBudgets(touchedIds, nextBudgets);
@@ -1449,18 +1593,18 @@ export default function App() {
     const applied = applySingleTxInMemory(mergedTx, step2.nextBudgets, ledgerAfter2);
 
     try {
-      await setDoc(doc(db, 'transactions', mergedTx.id), stripUndefined(applied.enrichedTx));
+      await updateDoc(doc(db, 'transactions', mergedTx.id), buildTxUpdatePatch(primaryTx, applied.enrichedTx));
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `transactions/${mergedTx.id}`);
-      return;
+      reportAndThrowFirestoreError(err, OperationType.UPDATE, `transactions/${mergedTx.id}`, 'Could not link transfer.');
     }
 
     if (partnerTx && partnerTx.id !== primaryTx.id) {
       try {
         await deleteDoc(doc(db, 'transactions', partnerTx.id));
-      } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `transactions/${partnerTx.id}`);
-        return;
+      } catch (err: any) {
+        if (err?.code !== 'not-found') {
+          reportAndThrowFirestoreError(err, OperationType.DELETE, `transactions/${partnerTx.id}`, 'Could not remove paired transfer entry.');
+        }
       }
     }
 
@@ -1494,7 +1638,7 @@ export default function App() {
     let workingBudgets = budgetsRef.current.map(b => ({ ...b }));
     const workingTxMap = new Map<string, Transaction>(transactionsRef.current.map(t => [t.id, t]));
     const allTouchedBudgets = new Set<string>();
-    const txsToUpsert: Transaction[] = [];
+    const txsToUpdate: Array<{ prev: Transaction; next: Transaction }> = [];
     const txIdsToDelete: string[] = [];
 
     for (const pair of pairs) {
@@ -1557,25 +1701,25 @@ export default function App() {
       applied.touchedIds.forEach(id => allTouchedBudgets.add(id));
 
       workingTxMap.set(mergedTx.id, applied.enrichedTx);
-      txsToUpsert.push(applied.enrichedTx);
+      txsToUpdate.push({ prev: latestPrimary, next: applied.enrichedTx });
       txIdsToDelete.push(latestPartner.id);
     }
 
-    for (const tx of txsToUpsert) {
+    for (const { prev, next } of txsToUpdate) {
       try {
-        await setDoc(doc(db, 'transactions', tx.id), stripUndefined(tx));
+        await updateDoc(doc(db, 'transactions', next.id), buildTxUpdatePatch(prev, next));
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `transactions/${tx.id}`);
-        return;
+        reportAndThrowFirestoreError(err, OperationType.UPDATE, `transactions/${next.id}`, 'Could not update batch transfer link.');
       }
     }
 
     for (const delId of txIdsToDelete) {
       try {
         await deleteDoc(doc(db, 'transactions', delId));
-      } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `transactions/${delId}`);
-        return;
+      } catch (err: any) {
+        if (err?.code !== 'not-found') {
+          reportAndThrowFirestoreError(err, OperationType.DELETE, `transactions/${delId}`, 'Could not delete duplicate transfer entry.');
+        }
       }
     }
 
@@ -1665,7 +1809,7 @@ export default function App() {
       try {
         await batch.commit();
       } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, `transactions/batch_${start}`);
+        reportAndThrowFirestoreError(err, OperationType.CREATE, `transactions/batch_${start}`, 'Could not import transactions.');
       }
     }
 
@@ -1689,7 +1833,7 @@ export default function App() {
       await updateDoc(doc(db, 'budgets', budgetId), { items: updatedItems });
       setBudgets(prev => prev.map(b => (b.id === budgetId ? updatedBudget : b)));
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`);
+      reportNonFatalFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`, 'Could not update checklist item.');
     }
   };
 
@@ -1797,9 +1941,17 @@ export default function App() {
 
     for (const updatedTx of Object.values(updatedTxMap)) {
       try {
-        await setDoc(doc(db, 'transactions', updatedTx.id), stripUndefined(updatedTx));
+        await updateDoc(
+          doc(db, 'transactions', updatedTx.id),
+          stripUndefined({
+            loanPrincipalPaid: updatedTx.loanPrincipalPaid,
+            loanInterestPaid: updatedTx.loanInterestPaid,
+            ...(updatedTx.paidQuotaIds ? { paidQuotaIds: updatedTx.paidQuotaIds } : {})
+          })
+        );
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `transactions/${updatedTx.id}`);
+        reportNonFatalFirestoreError(err, OperationType.UPDATE, `transactions/${updatedTx.id}`, 'Could not update loan payment split.');
+        return null;
       }
     }
 
@@ -1809,7 +1961,8 @@ export default function App() {
         loanQuotas: workingQuotas
       });
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `budgets/${target.id}`);
+      reportNonFatalFirestoreError(err, OperationType.UPDATE, `budgets/${target.id}`, 'Could not update loan quotas.');
+      return null;
     }
 
     setTransactions(prev => prev.map(t => updatedTxMap[t.id] || t));
@@ -1857,16 +2010,22 @@ export default function App() {
         try {
           await deleteDoc(doc(db, 'transactions', linkedTx.id));
           setTransactions(prev => prev.filter(t => t.id !== linkedTx.id));
-        } catch (err) {
-          handleFirestoreError(err, OperationType.DELETE, `transactions/${linkedTx.id}`);
+        } catch (err: any) {
+          if (err?.code !== 'not-found') {
+            reportNonFatalFirestoreError(err, OperationType.DELETE, `transactions/${linkedTx.id}`, 'Could not remove linked quota payment.');
+            return;
+          }
         }
         nextUsed = Math.min(maxCap > 0 ? maxCap : currentUsed + prinRestore, Number((currentUsed + prinRestore).toFixed(2)));
       } else if (!linkedTx && quota.paymentTxId) {
         try {
           await deleteDoc(doc(db, 'transactions', quota.paymentTxId));
           setTransactions(prev => prev.filter(t => t.id !== quota.paymentTxId));
-        } catch (err) {
-          handleFirestoreError(err, OperationType.DELETE, `transactions/${quota.paymentTxId}`);
+        } catch (err: any) {
+          if (err?.code !== 'not-found') {
+            reportNonFatalFirestoreError(err, OperationType.DELETE, `transactions/${quota.paymentTxId}`, 'Could not remove linked quota payment.');
+            return;
+          }
         }
         nextUsed = Math.min(maxCap > 0 ? maxCap : currentUsed + balanceStep, Number((currentUsed + balanceStep).toFixed(2)));
       } else if (!quota.paymentTxId) {
@@ -1885,10 +2044,13 @@ export default function App() {
           delete cleanedTx.paidQuotaIds;
         }
         try {
-          await setDoc(doc(db, 'transactions', refTx.id), stripUndefined(cleanedTx));
+          await updateDoc(doc(db, 'transactions', refTx.id), {
+            paidQuotaIds: remainingIds.length > 0 ? remainingIds : deleteField()
+          });
           setTransactions(prev => prev.map(t => (t.id === refTx.id ? cleanedTx : t)));
         } catch (err) {
-          handleFirestoreError(err, OperationType.UPDATE, `transactions/${refTx.id}`);
+          reportNonFatalFirestoreError(err, OperationType.UPDATE, `transactions/${refTx.id}`, 'Could not unlink quota reference from transaction.');
+          return;
         }
       }
 
@@ -1917,7 +2079,7 @@ export default function App() {
         });
         setBudgets(prev => prev.map(b => (b.id === budgetId ? updatedBudget : b)));
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`);
+        reportNonFatalFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`, 'Could not update loan quota status.');
       }
       return;
     }
@@ -2053,8 +2215,7 @@ export default function App() {
         );
       }
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `transactions/${txId}`);
-      return;
+      reportAndThrowFirestoreError(err, OperationType.WRITE, `transactions/${txId}`, 'Could not process loan payment.');
     }
 
     setBudgets(prev =>
@@ -2107,7 +2268,7 @@ export default function App() {
       });
       setBudgets(prev => prev.map(b => (b.id === budgetId ? updatedBudget : b)));
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`);
+      reportNonFatalFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`, 'Could not add loan quota.');
     }
   };
 
@@ -2129,7 +2290,7 @@ export default function App() {
       });
       setBudgets(prev => prev.map(b => (b.id === budgetId ? updatedBudget : b)));
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`);
+      reportNonFatalFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`, 'Could not delete loan quota.');
     }
   };
 
@@ -2171,7 +2332,7 @@ export default function App() {
       });
       setBudgets(prev => prev.map(b => (b.id === budgetId ? updatedBudget : b)));
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`);
+      reportNonFatalFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`, 'Could not generate loan quotas.');
     }
   };
 
@@ -2251,7 +2412,7 @@ export default function App() {
     try {
       await setDoc(doc(db, 'transactions', id), newTx);
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `transactions/${id}`);
+      reportNonFatalFirestoreError(err, OperationType.CREATE, `transactions/${id}`, 'Could not record overdraft charge.');
       return;
     }
 
@@ -2260,7 +2421,7 @@ export default function App() {
         await updateDoc(doc(db, 'budgets', target.id), { openingBalance: 0 });
         setBudgets(prev => prev.map(b => (b.id === target.id ? { ...b, openingBalance: 0 } : b)));
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `budgets/${target.id}`);
+        reportNonFatalFirestoreError(err, OperationType.UPDATE, `budgets/${target.id}`, 'Could not clear card opening balance.');
       }
     }
 
@@ -2286,7 +2447,7 @@ export default function App() {
         await persistBudgetsOrder(remaining);
       }
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `budgets/${id}`);
+      reportNonFatalFirestoreError(err, OperationType.DELETE, `budgets/${id}`, 'Could not delete account or budget.');
     }
   };
 
@@ -2362,7 +2523,7 @@ export default function App() {
       await updateDoc(doc(db, 'budgets', budgetId), { installments: nextInstallments });
       setBudgets(prev => prev.map(b => (b.id === budgetId ? updatedBudget : b)));
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`);
+      reportNonFatalFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`, 'Could not update card installments.');
     }
   };
 
@@ -2564,6 +2725,27 @@ export default function App() {
           ))}
         </div>
       </header>
+
+      {/* NON-FATAL ERROR BANNER */}
+      {appError && (
+        <div
+          role="alert"
+          className="fixed top-4 left-1/2 -translate-x-1/2 z-[70] max-w-lg w-[calc(100%-2rem)] bg-rose-600 text-white px-4 py-3 rounded-2xl shadow-xl flex items-start justify-between gap-3 text-xs"
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span className="leading-relaxed break-words">{appError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAppError(null)}
+            aria-label="Dismiss error"
+            className="p-0.5 rounded-full hover:bg-white/20 transition shrink-0 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* MAIN CONTENT SHELL */}
       <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-8 py-6 sm:py-8 space-y-6">
@@ -2785,8 +2967,7 @@ export default function App() {
           try {
             await setDoc(doc(db, 'transactions', id), stripUndefined(enrichedTx));
           } catch (err) {
-            handleFirestoreError(err, OperationType.CREATE, `transactions/${id}`);
-            return;
+            reportAndThrowFirestoreError(err, OperationType.CREATE, `transactions/${id}`, 'Could not save transaction.');
           }
           if (touchedIds.length > 0) {
             await persistTouchedBudgets(touchedIds, nextBudgets);
@@ -2859,10 +3040,9 @@ export default function App() {
           const applied = applySingleTxInMemory(updatedTx, reverted.nextBudgets, txsWithoutEditing);
           const allTouched = Array.from(new Set([...reverted.touchedIds, ...applied.touchedIds]));
           try {
-            await setDoc(doc(db, 'transactions', txId), stripUndefined(applied.enrichedTx));
+            await updateDoc(doc(db, 'transactions', txId), buildTxUpdatePatch(editingTx, applied.enrichedTx));
           } catch (err) {
-            handleFirestoreError(err, OperationType.UPDATE, `transactions/${txId}`);
-            return;
+            reportAndThrowFirestoreError(err, OperationType.UPDATE, `transactions/${txId}`, 'Could not update transaction.');
           }
           if (allTouched.length > 0) {
             await persistTouchedBudgets(allTouched, applied.nextBudgets);
@@ -2944,7 +3124,7 @@ export default function App() {
               newBudget
             ]);
           } catch (err) {
-            handleFirestoreError(err, OperationType.CREATE, `budgets/${id}`);
+            reportAndThrowFirestoreError(err, OperationType.CREATE, `budgets/${id}`, 'Could not create account or budget.');
           }
         }}
       />
@@ -3005,7 +3185,7 @@ export default function App() {
               setBudgets(prev => prev.map(b => (b.id === budgetId ? mergedCollabBudget : b)));
               setEditingBudget(null);
             } catch (err) {
-              handleFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`);
+              reportAndThrowFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`, 'Could not save shared account changes.');
             }
             return;
           }
@@ -3098,7 +3278,7 @@ export default function App() {
           });
 
           try {
-            await setDoc(doc(db, 'budgets', budgetId), updatedBudget);
+            await updateDoc(doc(db, 'budgets', budgetId), buildBudgetOwnerUpdatePatch(editingBudget, updatedBudget));
             const nextBudgetsList = budgetsRef.current.map(b => (b.id === budgetId ? updatedBudget : b));
             setBudgets(nextBudgetsList);
             if (sharingChanged || nextSharedEmails.length > 0) {
@@ -3106,7 +3286,7 @@ export default function App() {
             }
             setEditingBudget(null);
           } catch (err) {
-            handleFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`);
+            reportAndThrowFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`, 'Could not save account changes.');
           }
         }}
       />
