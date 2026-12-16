@@ -1,5 +1,6 @@
 import React from 'react';
 import { TrendingUp, TrendingDown } from 'lucide-react';
+import { useTranslation } from '../i18n/LanguageContext';
 
 interface MonthlyStatsPageProps {
   statsQuarterFilter: 'All' | 'Q1' | 'Q2' | 'Q3' | 'Q4';
@@ -18,16 +19,18 @@ export default function MonthlyStatsPage({
   selectedMonth,
   onSelectMonth
 }: MonthlyStatsPageProps) {
+  const { t } = useTranslation();
+
   return (
     <div className="space-y-6 pb-12">
       {/* Header & Quarter Filter */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <span className="text-[11px] uppercase tracking-[0.08em] font-semibold text-[#6B7280] dark:text-[#8C8E96] block">
-            Historical Overview
+            {t('stats_eyebrow')}
           </span>
           <h2 className="text-xl font-semibold tracking-[-0.02em] text-[#0E0E11] dark:text-white">
-            Monthly Financial Summaries
+            {t('stats_heading')}
           </h2>
         </div>
 
@@ -43,7 +46,7 @@ export default function MonthlyStatsPage({
                   : 'text-[#6B7280] dark:text-[#8C8E96] hover:text-[#0E0E11] dark:hover:text-white'
               }`}
             >
-              {q}
+              {q === 'All' ? t('stats_all') : q}
             </button>
           ))}
         </div>
@@ -79,10 +82,10 @@ export default function MonthlyStatsPage({
                   </div>
                   <div className="flex items-center gap-2 text-[10px] font-semibold shrink-0">
                     {isSelected && (
-                      <span className="text-[#0E0E11] dark:text-[#B9CEE8]">Active</span>
+                      <span className="text-[#0E0E11] dark:text-[#B9CEE8]">{t('stats_status_active')}</span>
                     )}
                     {m.isCurrentMonth && !isSelected && (
-                      <span className="text-[#6B7280] dark:text-[#ECC7EC]">Current</span>
+                      <span className="text-[#6B7280] dark:text-[#ECC7EC]">{t('stats_status_current')}</span>
                     )}
                     <span className="text-[#6B7280] dark:text-[#8C8E96]">{m.q}</span>
                   </div>
@@ -91,7 +94,7 @@ export default function MonthlyStatsPage({
                 <div className="space-y-2 text-xs">
                   <div className="flex justify-between items-center">
                     <span className="text-[#6B7280] dark:text-[#8C8E96] flex items-center gap-1.5">
-                      <TrendingUp className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> Income
+                      <TrendingUp className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> {t('stats_income_col')}
                     </span>
                     <span className="text-emerald-600 dark:text-emerald-400 font-semibold font-mono-num">
                       {currencySymbol}{mIncome.toLocaleString('en-US', { minimumFractionDigits: 2 })}
@@ -100,7 +103,7 @@ export default function MonthlyStatsPage({
 
                   <div className="flex justify-between items-center">
                     <span className="text-[#6B7280] dark:text-[#8C8E96] flex items-center gap-1.5">
-                      <TrendingDown className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" /> Expense
+                      <TrendingDown className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" /> {t('stats_expense_col')}
                     </span>
                     <span className="text-[#0E0E11] dark:text-[#F4F4F6] font-semibold font-mono-num">
                       {currencySymbol}{mExpense.toLocaleString('en-US', { minimumFractionDigits: 2 })}
@@ -110,7 +113,7 @@ export default function MonthlyStatsPage({
                   <div className="h-[1px] bg-black/[0.06] dark:bg-white/[0.07] my-1" />
 
                   <div className="flex justify-between items-center">
-                    <span className="text-[#6B7280] dark:text-[#8C8E96] font-medium">Net Cashflow</span>
+                    <span className="text-[#6B7280] dark:text-[#8C8E96] font-medium">{t('stats_net_cashflow_col')}</span>
                     <span
                       className={`font-semibold font-mono-num text-sm ${
                         mCashflow >= 0 ? 'text-emerald-600 dark:text-[#B9CEE8]' : 'text-rose-600 dark:text-rose-400'
@@ -134,7 +137,7 @@ export default function MonthlyStatsPage({
                   />
                 </div>
                 <div className="flex items-center justify-between text-[10px] text-[#6B7280] dark:text-[#8C8E96]">
-                  <span>Expense Ratio</span>
+                  <span>{t('stats_expense_ratio_col')}</span>
                   <span className="font-mono-num font-semibold text-[#0E0E11] dark:text-[#F4F4F6]">{ratio}%</span>
                 </div>
               </div>

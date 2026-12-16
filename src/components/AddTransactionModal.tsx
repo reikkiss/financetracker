@@ -8,6 +8,8 @@ import {
   getRecentCreditCardCycles,
   shiftMonthKey
 } from '../utils/financeMath';
+import { useTranslation } from '../i18n/LanguageContext';
+import { TranslationKey } from '../i18n/translations';
 
 interface AddTransactionModalProps {
   isOpen: boolean;
@@ -44,12 +46,15 @@ interface AddTransactionModalProps {
   }) => Promise<void>;
 }
 
-function getAccountTypeLabel(accountType?: Budget['accountType']): string {
-  if (accountType === 'credit_card') return '(Credit Card)';
-  if (accountType === 'loan') return '(Loan)';
-  if (accountType === 'bank_account') return '(Bank Account)';
-  if (accountType === 'debit_account') return '(Debit Account)';
-  return '(Budget)';
+function getAccountTypeLabel(
+  accountType: Budget['accountType'] | undefined,
+  t: (key: TranslationKey) => string
+): string {
+  if (accountType === 'credit_card') return t('acc_suffix_credit');
+  if (accountType === 'loan') return t('acc_suffix_loan');
+  if (accountType === 'bank_account') return t('acc_suffix_bank');
+  if (accountType === 'debit_account') return t('acc_suffix_debit');
+  return t('acc_suffix_standard');
 }
 
 export default function AddTransactionModal({
@@ -67,6 +72,7 @@ export default function AddTransactionModal({
   onSave,
   onSaveTransfer
 }: AddTransactionModalProps) {
+  const { t, tCat, language } = useTranslation();
   const [title, setTitle] = useState('');
   const [amount, setAmount] = useState('');
   const [type, setType] = useState<'income' | 'expense' | 'transfer'>(defaultType);
@@ -179,22 +185,29 @@ export default function AddTransactionModal({
     autoCycleKey && isCardPaymentAuto ? shiftMonthKey(autoCycleKey, -1) : autoCycleKey;
   const autoCycleInfo =
     selectedCardCutoffDay && effectiveAutoCycleKey
-      ? getCreditCardCycleForMonth(selectedCardCutoffDay, selectedCardDueDay, effectiveAutoCycleKey)
+      ? getCreditCardCycleForMonth(selectedCardCutoffDay, selectedCardDueDay, effectiveAutoCycleKey, new Date(), language)
       : null;
   const recentCycles = selectedCardCutoffDay
-    ? getRecentCreditCardCycles(selectedCardCutoffDay, selectedCardDueDay, autoCycleKey || undefined, 6, 2)
+    ? getRecentCreditCardCycles(selectedCardCutoffDay, selectedCardDueDay, autoCycleKey || undefined, 6, 2, new Date(), language)
     : [];
 
   return (
     <div className="fixed inset-0 bg-black/40 dark:bg-black/75 backdrop-blur-md flex items-center justify-center z-50 p-4">
       <div className="bg-white dark:bg-[#1C1C1E] border border-black/[0.06] dark:border-white/10 rounded-3xl p-6 w-full max-w-md space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto text-[#1D1D1F] dark:text-[#F5F5F7]">
         <div className="flex justify-between items-center">
-          <h3 className="text-lg font-bold tracking-tight text-[#1D1D1F] dark:text-white capitalize">
-            {type === 'transfer' ? 'Attach Bank Transfer' : isLoanPayment ? 'Record Payment / Abono' : `New ${type}`}
+          <h3 className="text-lg font-bold tracking-tight text-[#1D1D1F] dark:text-white">
+            {type === 'transfer'
+              ? t('modal_attach_transfer_title')
+              : isLoanPayment
+              ? t('modal_record_payment_title')
+              : type === 'income'
+              ? t('modal_new_income_title')
+              : t('modal_new_expense_title')}
           </h3>
           <button
             type="button"
             onClick={onClose}
+            aria-label={t('common_close')}
             className="w-8 h-8 rounded-full bg-[#F2F2F7] hover:bg-[#E5E5EA] dark:bg-white/10 dark:hover:bg-white/20 flex items-center justify-center text-[#86868B] hover:text-[#1D1D1F] dark:hover:text-white transition"
           >
             <X className="w-4 h-4" />
@@ -212,7 +225,7 @@ export default function AddTransactionModal({
                 : 'text-[#86868B] hover:text-[#1D1D1F] dark:hover:text-white'
             }`}
           >
-            Expense
+            {t('common_expense')}
           </button>
           <button
             type="button"
@@ -223,7 +236,7 @@ export default function AddTransactionModal({
                 : 'text-[#86868B] hover:text-[#1D1D1F] dark:hover:text-white'
             }`}
           >
-            Income
+            {t('common_income')}
           </button>
           {onSaveTransfer && budgets.length >= 2 && (
             <button
@@ -235,7 +248,7 @@ export default function AddTransactionModal({
                   : 'text-[#86868B] hover:text-[#1D1D1F] dark:hover:text-white'
               }`}
             >
-              <ArrowRightLeft className="w-3 h-3" /> Transfer
+              <ArrowRightLeft className="w-3 h-3" /> {t('common_transfer')}
             </button>
           )}
         </div>
@@ -246,7 +259,7 @@ export default function AddTransactionModal({
               <div className="space-y-2.5 bg-[#F5F5F7] dark:bg-[#2C2C2E]/60 border border-black/[0.04] dark:border-white/5 p-3 rounded-2xl">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-semibold text-[#1D1D1F] dark:text-white">
-                    From Bank → To Bank / Card / Loan
+                    {t('modal_transfer_dir_short')}
                   </span>
                   <button
                     type="button"
@@ -257,12 +270,12 @@ export default function AddTransactionModal({
                     }}
                     className="text-[11px] font-semibold text-[#0071E3] dark:text-[#5AC8FA] hover:underline flex items-center gap-1"
                   >
-                    <ArrowRightLeft className="w-3 h-3" /> Swap
+                    <ArrowRightLeft className="w-3 h-3" /> {t('modal_swap')}
                   </button>
                 </div>
 
                 <div>
-                  <label className="text-[11px] font-medium text-[#86868B] block mb-1">From Account (Source) *</label>
+                  <label className="text-[11px] font-medium text-[#86868B] block mb-1">{t('modal_from_source')}</label>
                   <select
                     required
                     value={budgetId}
@@ -277,26 +290,26 @@ export default function AddTransactionModal({
                   >
                     {budgets.map(b => (
                       <option key={b.id} value={b.id}>
-                        {b.name || b.category} {getAccountTypeLabel(b.accountType)}{b.sharedWithEmails && b.sharedWithEmails.length > 0 ? ' · Shared' : ''}
+                        {b.name || b.category} {getAccountTypeLabel(b.accountType, t)}{b.sharedWithEmails && b.sharedWithEmails.length > 0 ? ` · ${t('common_shared')}` : ''}
                       </option>
                     ))}
                   </select>
                 </div>
 
                 <div>
-                  <label className="text-[11px] font-medium text-[#86868B] block mb-1">To Account (Destination) *</label>
+                  <label className="text-[11px] font-medium text-[#86868B] block mb-1">{t('modal_to_dest')}</label>
                   <select
                     required
                     value={transferToBudgetId}
                     onChange={e => setTransferToBudgetId(e.target.value)}
                     className="w-full bg-white dark:bg-[#1C1C1E] border border-[#0071E3]/40 rounded-xl px-3 py-2 text-xs text-[#1D1D1F] dark:text-white focus:outline-none focus:border-[#0071E3]"
                   >
-                    <option value="">-- Select Destination Account --</option>
+                    <option value="">{t('modal_select_dest_opt')}</option>
                     {budgets
                       .filter(b => b.id !== budgetId)
                       .map(b => (
                         <option key={b.id} value={b.id}>
-                          {b.name || b.category} {getAccountTypeLabel(b.accountType)}{b.sharedWithEmails && b.sharedWithEmails.length > 0 ? ' · Shared' : ''}
+                          {b.name || b.category} {getAccountTypeLabel(b.accountType, t)}{b.sharedWithEmails && b.sharedWithEmails.length > 0 ? ` · ${t('common_shared')}` : ''}
                         </option>
                       ))}
                   </select>
@@ -305,7 +318,7 @@ export default function AddTransactionModal({
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="text-[11px] font-medium text-[#86868B] block mb-1">Amount ({currencySymbol}) *</label>
+                  <label className="text-[11px] font-medium text-[#86868B] block mb-1">{t('modal_amount_label', { currency: currencySymbol })}</label>
                   <input
                     type="number"
                     step="0.01"
@@ -318,7 +331,7 @@ export default function AddTransactionModal({
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] font-medium text-[#86868B] block mb-1">Date</label>
+                  <label className="text-[11px] font-medium text-[#86868B] block mb-1">{t('common_date')}</label>
                   <input
                     type="date"
                     value={date}
@@ -329,11 +342,11 @@ export default function AddTransactionModal({
               </div>
 
               <div>
-                <label className="text-[11px] font-medium text-[#86868B] block mb-1">Title (Optional)</label>
+                <label className="text-[11px] font-medium text-[#86868B] block mb-1">{t('modal_title_opt')}</label>
                 <input
                   type="text"
                   maxLength={200}
-                  placeholder="e.g. Transfer Popular → Banreservas"
+                  placeholder={t('modal_transfer_title_ph')}
                   value={title}
                   onChange={e => setTitle(e.target.value)}
                   className="w-full bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/10 rounded-xl px-3 py-2 text-xs text-[#1D1D1F] dark:text-white placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3]"
@@ -343,21 +356,21 @@ export default function AddTransactionModal({
               {selectedBudget && transferDestBudget && parsedAmt > 0 && (
                 <div className="bg-[#0071E3]/10 border border-[#0071E3]/25 rounded-2xl p-3 text-[11px] space-y-1 text-[#0071E3] dark:text-blue-200 tabular-nums">
                   {fromIsLiquid && (
-                    <div>• {selectedBudget.name}: balance decreases by {currencySymbol}{parsedAmt.toLocaleString('en-US', { minimumFractionDigits: 2 })}</div>
+                    <div>• {t('modal_balance_decreases', { name: selectedBudget.name || selectedBudget.category, amount: `${currencySymbol}${parsedAmt.toLocaleString('en-US', { minimumFractionDigits: 2 })}` })}</div>
                   )}
                   {toIsLiquid && (
-                    <div>• {transferDestBudget.name}: balance increases by {currencySymbol}{parsedAmt.toLocaleString('en-US', { minimumFractionDigits: 2 })}</div>
+                    <div>• {t('modal_balance_increases', { name: transferDestBudget.name || transferDestBudget.category, amount: `${currencySymbol}${parsedAmt.toLocaleString('en-US', { minimumFractionDigits: 2 })}` })}</div>
                   )}
                   {toIsDebt && (
-                    <div>• {transferDestBudget.name}: debt/used balance reduced by {currencySymbol}{parsedAmt.toLocaleString('en-US', { minimumFractionDigits: 2 })}</div>
+                    <div>• {t('modal_debt_reduces', { name: transferDestBudget.name || transferDestBudget.category, amount: `${currencySymbol}${parsedAmt.toLocaleString('en-US', { minimumFractionDigits: 2 })}` })}</div>
                   )}
                   {toIsDebt ? (
                     <div className="text-[10px] text-[#248A3D] dark:text-[#34C759] pt-0.5 font-medium">
-                      • Counted as an Expense (Debt / Card Payment) in your monthly cashflow.
+                      {t('modal_debt_cashflow_bullet')}
                     </div>
                   ) : (
                     <div className="text-[10px] text-[#0071E3]/80 dark:text-blue-300/80 pt-0.5">
-                      • Internal transfer between liquid bank accounts (excluded from expense totals).
+                      {t('modal_internal_cashflow_bullet')}
                     </div>
                   )}
                 </div>
@@ -366,12 +379,12 @@ export default function AddTransactionModal({
           ) : (
             <>
               <div>
-                <label className="text-[11px] font-medium text-[#86868B] block mb-1">Title *</label>
+                <label className="text-[11px] font-medium text-[#86868B] block mb-1">{t('modal_title_req')}</label>
                 <input
                   type="text"
                   required
                   maxLength={200}
-                  placeholder={type === 'expense' ? "e.g. Supermercado Bravo, Internet" : "e.g. Salary, Consulting"}
+                  placeholder={type === 'expense' ? t('modal_title_exp_ph') : t('modal_title_inc_ph')}
                   value={title}
                   onChange={e => setTitle(e.target.value)}
                   className="w-full bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/10 rounded-xl px-3 py-2 text-xs text-[#1D1D1F] dark:text-white placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3]"
@@ -380,7 +393,7 @@ export default function AddTransactionModal({
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="text-[11px] font-medium text-[#86868B] block mb-1">Amount ({currencySymbol}) *</label>
+                  <label className="text-[11px] font-medium text-[#86868B] block mb-1">{t('modal_amount_label', { currency: currencySymbol })}</label>
                   <input
                     type="number"
                     step="0.01"
@@ -393,14 +406,14 @@ export default function AddTransactionModal({
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] font-medium text-[#86868B] block mb-1">Category</label>
+                  <label className="text-[11px] font-medium text-[#86868B] block mb-1">{t('modal_category_label')}</label>
                   <select
                     value={category}
                     onChange={e => setCategory(e.target.value)}
                     className="w-full bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/10 rounded-xl px-3 py-2 text-xs text-[#1D1D1F] dark:text-white focus:outline-none focus:border-[#0071E3]"
                   >
                     {availableCategories.map(c => (
-                      <option key={c} value={c} className="bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white">{c}</option>
+                      <option key={c} value={c} className="bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white">{tCat(c)}</option>
                     ))}
                   </select>
                 </div>
@@ -409,7 +422,7 @@ export default function AddTransactionModal({
               {budgets.length > 0 && (
                 <div className="space-y-2 bg-[#F5F5F7] dark:bg-[#2C2C2E]/60 border border-black/[0.04] dark:border-white/5 p-3 rounded-2xl">
                   <label className="text-[11px] font-medium text-[#86868B] block">
-                    Link to Bank / Debit / Credit Card / Loan / Budget Account (Optional)
+                    {t('modal_link_account_opt')}
                   </label>
                   <select
                     value={budgetId}
@@ -423,10 +436,10 @@ export default function AddTransactionModal({
                     }}
                     className="w-full bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-xl px-3 py-2 text-xs text-[#1D1D1F] dark:text-white focus:outline-none focus:border-[#0071E3]"
                   >
-                    <option value="" className="bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white">None (Match by Category only)</option>
+                    <option value="" className="bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white">{t('modal_none_cat_only')}</option>
                     {budgets.map(b => (
                       <option key={b.id} value={b.id} className="bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white">
-                        {b.name || b.category} {getAccountTypeLabel(b.accountType)}{b.sharedWithEmails && b.sharedWithEmails.length > 0 ? ' · Shared' : ''}
+                        {b.name || b.category} {getAccountTypeLabel(b.accountType, t)}{b.sharedWithEmails && b.sharedWithEmails.length > 0 ? ` · ${t('common_shared')}` : ''}
                       </option>
                     ))}
                   </select>
@@ -440,7 +453,7 @@ export default function AddTransactionModal({
                         className="accent-[#34C759] w-3.5 h-3.5"
                       />
                       <span className="text-[11px] text-[#248A3D] dark:text-emerald-400 font-medium">
-                        Payment / Abono to {selectedBudget.name || selectedBudget.category} (Reduces balance used)
+                        {t('modal_payment_abono_to', { name: selectedBudget.name || selectedBudget.category })}
                       </span>
                     </label>
                   )}
@@ -448,7 +461,7 @@ export default function AddTransactionModal({
                   {selectedBudget?.accountType === 'credit_card' && selectedCardCutoffDay && autoCycleInfo && (
                     <div className="pt-2 border-t border-black/[0.06] dark:border-white/10 space-y-1">
                       <label className="text-[10px] font-semibold text-[#86868B] uppercase tracking-wider block">
-                        Statement Cycle / Ciclo (Corte día {selectedCardCutoffDay})
+                        {t('modal_stmt_cycle_cutoff', { day: selectedCardCutoffDay })}
                       </label>
                       <select
                         value={statementCycle}
@@ -456,11 +469,11 @@ export default function AddTransactionModal({
                         className="w-full bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-[11px] text-[#1D1D1F] dark:text-white focus:outline-none focus:border-[#0071E3]"
                       >
                         <option value="">
-                          {isCardPaymentAuto ? 'Auto (ciclo ant.):' : 'Auto por fecha:'} {autoCycleInfo.label} ({autoCycleInfo.periodLabel})
+                          {isCardPaymentAuto ? t('modal_cycle_auto_prev_short') : t('modal_cycle_auto_date_short')} {autoCycleInfo.label} ({autoCycleInfo.periodLabel})
                         </option>
                         {recentCycles.map(c => (
                           <option key={c.cycleKey} value={c.cycleKey}>
-                            Ciclo {c.label} ({c.periodLabel})
+                            {t('modal_cycle_item', { label: c.label, period: c.periodLabel })}
                           </option>
                         ))}
                       </select>
@@ -470,7 +483,7 @@ export default function AddTransactionModal({
               )}
 
               <div>
-                <label className="text-[11px] font-medium text-[#86868B] block mb-1">Date</label>
+                <label className="text-[11px] font-medium text-[#86868B] block mb-1">{t('common_date')}</label>
                 <input
                   type="date"
                   value={date}
@@ -506,10 +519,8 @@ export default function AddTransactionModal({
               <>
                 {beforeAnchorAccs.length > 0 && (
                   <div className="bg-[#0071E3]/10 border border-[#0071E3]/25 rounded-xl px-3 py-2 text-[11px] text-[#0071E3] dark:text-blue-300 leading-snug">
-                    Fecha anterior al balance fijado ({beforeAnchorAccs.map(a => `${a.name || a.category}: ${a.balanceAnchorDate}`).join(', ')}).{' '}
-                    {beforeHasCard
-                      ? 'Se guardará en el historial sin inflar ni alterar el balance inicial o deuda actual.'
-                      : 'Ajustará el Opening Balance automáticamente sin inflar el saldo actual.'}
+                    {t('modal_before_anchor_prefix', { accounts: beforeAnchorAccs.map(a => `${a.name || a.category}: ${a.balanceAnchorDate}`).join(', ') })}{' '}
+                    {beforeHasCard ? t('modal_before_anchor_card') : t('modal_before_anchor_bank')}
                   </div>
                 )}
                 {sameDayAnchorAccs.length > 0 && (
@@ -521,7 +532,7 @@ export default function AddTransactionModal({
                       className="accent-[#0071E3] w-3.5 h-3.5 mt-0.5 shrink-0"
                     />
                     <span className="text-[11px] text-[#1D1D1F] dark:text-zinc-200 leading-snug">
-                      Ya incluido en el balance real fijado el <strong>{sameDayAnchorAccs[0].balanceAnchorDate}</strong> (no cambiar el saldo/deuda actual).
+                      {t('modal_already_included_date_prefix')} <strong>{sameDayAnchorAccs[0].balanceAnchorDate}</strong> {t('modal_already_included_date_suffix')}
                     </span>
                   </label>
                 )}
@@ -530,11 +541,11 @@ export default function AddTransactionModal({
           })()}
 
           <div>
-            <label className="text-[11px] font-medium text-[#86868B] block mb-1">Notes (Optional)</label>
+            <label className="text-[11px] font-medium text-[#86868B] block mb-1">{t('modal_notes_label')}</label>
             <input
               type="text"
               maxLength={500}
-              placeholder="Optional reference or details..."
+              placeholder={t('modal_notes_ph_short')}
               value={notes}
               onChange={e => setNotes(e.target.value)}
               className="w-full bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/10 rounded-xl px-3 py-2 text-xs text-[#1D1D1F] dark:text-white placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3]"
@@ -547,14 +558,14 @@ export default function AddTransactionModal({
               onClick={onClose}
               className="flex-1 bg-[#F2F2F7] hover:bg-[#E5E5EA] dark:bg-[#2C2C2E] dark:hover:bg-white/15 text-[#1D1D1F] dark:text-white py-2.5 rounded-full text-xs font-semibold transition"
             >
-              Cancel
+              {t('common_cancel')}
             </button>
             <button
               type="submit"
               disabled={isSubmitting || (type === 'transfer' && (!budgetId || !transferToBudgetId || budgetId === transferToBudgetId || parsedAmt <= 0))}
               className="flex-1 bg-[#0071E3] hover:bg-[#0077ED] disabled:opacity-50 text-white py-2.5 rounded-full text-xs font-semibold transition"
             >
-              {isSubmitting ? 'Saving...' : type === 'transfer' ? 'Save Transfer' : 'Save Transaction'}
+              {isSubmitting ? t('common_saving') : type === 'transfer' ? t('modal_save_transfer') : t('modal_save_tx')}
             </button>
           </div>
         </form>

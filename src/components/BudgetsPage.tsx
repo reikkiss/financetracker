@@ -48,6 +48,7 @@ import {
   isBudgetShared,
   isBudgetOwnedByUser
 } from '../utils/financeMath';
+import { useTranslation } from '../i18n/LanguageContext';
 
 export type { LoanQuota, LoanCalcMethod, LoanRatePeriod, CardInstallment };
 
@@ -155,6 +156,7 @@ export default function BudgetsPage({
   onUpdateCardInstallments,
   onRecordCardOverdraftCharge
 }: BudgetsPageProps) {
+  const { t, tCat, language } = useTranslation();
   const [confirmLeaveBudgetId, setConfirmLeaveBudgetId] = useState<string | null>(null);
   const [expandedLoans, setExpandedLoans] = useState<Record<string, boolean>>({});
   const [expandedCardCycles, setExpandedCardCycles] = useState<Record<string, boolean>>({});
@@ -274,19 +276,19 @@ export default function BudgetsPage({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <span className="text-[11px] uppercase tracking-[0.08em] font-semibold text-[#6B7280] dark:text-[#8C8E96] block">
-            Accounts &amp; Obligations
+            {t('bud_eyebrow')}
           </span>
           <h2 className="text-xl font-semibold text-[#0E0E11] dark:text-white tracking-[-0.02em]">
-            Budgets, Bank &amp; Debt Accounts
+            {t('bud_title')}
           </h2>
           <p className="text-xs text-[#6B7280] dark:text-[#8C8E96] mt-0.5">
-            Manage bank &amp; debit accounts, standard budgets, credit cards with overdraft limits, loans, and transfers.
+            {t('bud_subtitle')}
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0 flex-wrap">
           {orderSavedBanner && (
             <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-[#B9CEE8] px-2 py-1 text-[11px] font-semibold">
-              <Check className="w-3 h-3" /> Order saved
+              <Check className="w-3 h-3" /> {t('bud_order_saved')}
             </span>
           )}
           {(onReorderBudget || onReorderBudgetToIndex) && budgets.length >= 2 && (
@@ -298,10 +300,10 @@ export default function BudgetsPage({
                   ? 'bg-[#0E0E11] text-white dark:bg-[#B9CEE8] dark:text-[#0E0E11] border-transparent font-semibold'
                   : 'border-black/[0.14] dark:border-white/[0.16] text-[#0E0E11] dark:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.07]'
               }`}
-              title="Drag and drop or reorder your accounts and budgets"
+              title={t('bud_reorg_btn_tip')}
             >
               <ArrowUpDown className="w-3.5 h-3.5" />
-              {isReorganizeMode ? 'Done Reorganizing' : 'Reorganize'}
+              {isReorganizeMode ? t('bud_done_reorg') : t('bud_reorganize')}
             </button>
           )}
           {onOpenTransfer && budgets.length >= 2 && (
@@ -310,7 +312,7 @@ export default function BudgetsPage({
               onClick={() => onOpenTransfer()}
               className="px-3.5 py-1.5 rounded-full text-xs font-medium border border-black/[0.14] dark:border-white/[0.16] text-[#0E0E11] dark:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.07] transition flex items-center gap-1.5 cursor-pointer"
             >
-              <ArrowRightLeft className="w-3.5 h-3.5" /> Transfer
+              <ArrowRightLeft className="w-3.5 h-3.5" /> {t('bud_transfer_btn')}
             </button>
           )}
           <button
@@ -318,7 +320,7 @@ export default function BudgetsPage({
             onClick={onOpenAddBudget}
             className="bg-[#0E0E11] dark:bg-[#B9CEE8] hover:opacity-90 text-white dark:text-[#0E0E11] px-4 py-1.5 rounded-full text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer"
           >
-            <Plus className="w-3.5 h-3.5" /> Add Account / Budget
+            <Plus className="w-3.5 h-3.5" /> {t('bud_new_btn')}
           </button>
         </div>
       </div>
@@ -328,10 +330,10 @@ export default function BudgetsPage({
           <div className="flex items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-bold text-[#1D1D1F] dark:text-white flex items-center gap-2">
-                <ArrowUpDown className="w-4 h-4 text-[#0071E3]" /> Reorganize Accounts & Budgets
+                <ArrowUpDown className="w-4 h-4 text-[#0071E3]" /> {t('bud_reorg_panel_title')}
               </h3>
               <p className="text-[11px] text-[#86868B] mt-0.5">
-                Drag rows or use the arrows to set your preferred order. Changes are saved automatically to your database and reflected on the Dashboard.
+                {t('bud_reorg_panel_desc')}
               </p>
             </div>
             <button
@@ -339,7 +341,7 @@ export default function BudgetsPage({
               onClick={() => setIsReorganizeMode(false)}
               className="px-3.5 py-1.5 rounded-full bg-[#0071E3] hover:bg-[#0077ED] text-white text-xs font-semibold transition shrink-0"
             >
-              Done
+              {t('bud_reorg_done')}
             </button>
           </div>
           <div className="space-y-1.5">
@@ -385,7 +387,15 @@ export default function BudgetsPage({
                     {item.name || item.category}
                   </span>
                   <span className="text-[10px] text-[#86868B] uppercase tracking-wider shrink-0">
-                    {(item.accountType || 'standard').replace('_', ' ')}
+                    {item.accountType === 'credit_card'
+                      ? t('bud_badge_credit')
+                      : item.accountType === 'loan'
+                      ? t('bud_badge_loan')
+                      : item.accountType === 'bank_account'
+                      ? t('bud_badge_bank')
+                      : item.accountType === 'debit_account'
+                      ? t('bud_badge_debit')
+                      : t('bud_badge_standard')}
                   </span>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
@@ -402,7 +412,7 @@ export default function BudgetsPage({
                       }
                     }}
                     className="px-2 py-1 rounded-full bg-white dark:bg-[#1C1C1E] border border-black/[0.06] dark:border-white/10 text-[11px] font-semibold text-[#1D1D1F] dark:text-white disabled:opacity-30 hover:bg-[#E5E5EA] dark:hover:bg-white/15 transition"
-                    title="Move up"
+                    title={t('bud_move_up')}
                   >
                     ▲
                   </button>
@@ -419,7 +429,7 @@ export default function BudgetsPage({
                       }
                     }}
                     className="px-2 py-1 rounded-full bg-white dark:bg-[#1C1C1E] border border-black/[0.06] dark:border-white/10 text-[11px] font-semibold text-[#1D1D1F] dark:text-white disabled:opacity-30 hover:bg-[#E5E5EA] dark:hover:bg-white/15 transition"
-                    title="Move down"
+                    title={t('bud_move_down')}
                   >
                     ▼
                   </button>
@@ -435,35 +445,35 @@ export default function BudgetsPage({
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div className="bento-periwinkle p-5">
             <span className="text-[11px] uppercase tracking-[0.06em] text-[#0E0E11]/70 font-semibold block">
-              Total Bank &amp; Debit Balance
+              {t('bud_total_bank_debit')}
             </span>
             <span className="text-2xl font-semibold font-mono-num text-[#0E0E11] block mt-1.5">
               {currencySymbol}{totalLiquidBalance.toLocaleString('en-US', { minimumFractionDigits: 2 })}
             </span>
             <span className="text-[11px] text-[#0E0E11]/70 block mt-0.5">
-              Across {liquidAccounts.length} cash &amp; checking accounts
+              {t('bud_across_liquid', { count: liquidAccounts.length })}
             </span>
           </div>
           <div className="bento-card p-5">
             <span className="text-[11px] uppercase tracking-[0.06em] text-[#6B7280] dark:text-[#8C8E96] font-semibold block">
-              Bank Accounts ({bankAccounts.length})
+              {t('bud_bank_accounts_count', { count: bankAccounts.length })}
             </span>
             <span className="text-2xl font-semibold font-mono-num text-[#0E0E11] dark:text-white block mt-1.5">
               {currencySymbol}{totalBankBalance.toLocaleString('en-US', { minimumFractionDigits: 2 })}
             </span>
             <span className="text-[11px] text-[#6B7280] dark:text-[#8C8E96] block mt-0.5">
-              Checking &amp; savings balances
+              {t('bud_checking_savings')}
             </span>
           </div>
           <div className="bento-card p-5">
             <span className="text-[11px] uppercase tracking-[0.06em] text-[#6B7280] dark:text-[#8C8E96] font-semibold block">
-              Debit Accounts ({debitAccounts.length})
+              {t('bud_debit_accounts_count', { count: debitAccounts.length })}
             </span>
             <span className="text-2xl font-semibold font-mono-num text-[#0E0E11] dark:text-white block mt-1.5">
               {currencySymbol}{totalDebitBalance.toLocaleString('en-US', { minimumFractionDigits: 2 })}
             </span>
             <span className="text-[11px] text-[#6B7280] dark:text-[#8C8E96] block mt-0.5">
-              Debit cards &amp; everyday cash
+              {t('bud_debit_everyday')}
             </span>
           </div>
         </div>
@@ -474,35 +484,37 @@ export default function BudgetsPage({
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div className="bento-blush p-5">
             <span className="text-[11px] uppercase tracking-[0.06em] text-[#0E0E11]/70 font-semibold block">
-              Total Debt / Loan Balance
+              {t('bud_total_debt_loan')}
             </span>
             <span className="text-2xl font-semibold font-mono-num text-[#0E0E11] block mt-1.5">
               {currencySymbol}{totalDebtBalance.toLocaleString('en-US', { minimumFractionDigits: 2 })}
             </span>
             <span className="text-[11px] text-[#0E0E11]/70 block mt-0.5">
-              Across {debtAccounts.length} credit lines &amp; loans
+              {t('bud_across_debt', { count: debtAccounts.length })}
             </span>
           </div>
           <div className="bento-card p-5">
             <span className="text-[11px] uppercase tracking-[0.06em] text-[#6B7280] dark:text-[#8C8E96] font-semibold block">
-              Total Authorized Capacity
+              {t('bud_total_auth_cap')}
             </span>
             <span className="text-2xl font-semibold font-mono-num text-[#0E0E11] dark:text-white block mt-1.5">
               {currencySymbol}{totalDebtLimit.toLocaleString('en-US', { minimumFractionDigits: 2 })}
             </span>
             <span className="text-[11px] text-[#6B7280] dark:text-[#8C8E96] block mt-0.5">
-              Credit limits (incl. overdraft) + loan principals
+              {t('bud_auth_cap_sub')}
             </span>
           </div>
           <div className="bento-card p-5">
             <span className="text-[11px] uppercase tracking-[0.06em] text-[#6B7280] dark:text-[#8C8E96] font-semibold block">
-              Available Credit / Paid Principal
+              {t('bud_avail_paid_prin')}
             </span>
             <span className="text-2xl font-semibold font-mono-num text-emerald-600 dark:text-[#B9CEE8] block mt-1.5">
               {currencySymbol}{Math.max(0, totalDebtLimit - totalDebtBalance).toLocaleString('en-US', { minimumFractionDigits: 2 })}
             </span>
             <span className="text-[11px] text-[#6B7280] dark:text-[#8C8E96] tabular-nums block mt-0.5">
-              {totalDebtLimit > 0 ? `${Math.round(((totalDebtLimit - totalDebtBalance) / totalDebtLimit) * 100)}% remaining capacity` : '0%'}
+              {t('bud_pct_rem_cap', {
+                pct: totalDebtLimit > 0 ? Math.round(((totalDebtLimit - totalDebtBalance) / totalDebtLimit) * 100) : 0
+              })}
             </span>
           </div>
         </div>
@@ -511,13 +523,13 @@ export default function BudgetsPage({
       {/* Empty State */}
       {budgets.length === 0 ? (
         <div className="bento-card p-12 text-center text-xs text-[#6B7280] dark:text-[#8C8E96] space-y-3">
-          <p>No budgets, bank accounts, or debt accounts configured in database yet.</p>
+          <p>{t('bud_empty_desc')}</p>
           <button
             type="button"
             onClick={onOpenAddBudget}
             className="bg-[#0E0E11] dark:bg-[#B9CEE8] text-white dark:text-[#0E0E11] px-5 py-2.5 rounded-full font-semibold transition cursor-pointer"
           >
-            Create First Budget / Account
+            {t('bud_empty_cta')}
           </button>
         </div>
       ) : (
@@ -635,11 +647,11 @@ export default function BudgetsPage({
             const activeCycleKey = isCreditCard ? cardCycleOverrides[b.id] || defaultCycleKey : '';
             const cycleInfo =
               isCreditCard && cutoffDay && activeCycleKey
-                ? getCreditCardCycleForMonth(cutoffDay, dueDay, activeCycleKey)
+                ? getCreditCardCycleForMonth(cutoffDay, dueDay, activeCycleKey, new Date(), language)
                 : null;
             const cycleOptions =
               isCreditCard && cutoffDay && activeCycleKey
-                ? getRecentCreditCardCycles(cutoffDay, dueDay, activeCycleKey, 8, 2)
+                ? getRecentCreditCardCycles(cutoffDay, dueDay, activeCycleKey, 8, 2, new Date(), language)
                 : [];
 
             const ccSummary = isCreditCard
@@ -777,7 +789,8 @@ export default function BudgetsPage({
             const softCapEval = isCreditCard
               ? evaluateCreditCardSoftCap(
                   cycleInfo ? cycleChargesTotal + currentCycleUnlistedAdjustment : usedBalance,
-                  b.softCap
+                  b.softCap,
+                  language
                 )
               : { hasSoftCap: false, softCap: 0, cycleSpent: 0, pct: 0, level: 'none' as const, remainingToCap: 0, label: '' };
 
@@ -825,7 +838,7 @@ export default function BudgetsPage({
                     {onReorderBudgetToIndex && budgets.length >= 2 && (
                       <div
                         className="mt-2.5 text-[#86868B] hover:text-[#1D1D1F] dark:hover:text-white cursor-grab active:cursor-grabbing shrink-0"
-                        title="Drag to reorder"
+                        title={t('bud_drag_reorder')}
                       >
                         <GripVertical className="w-4 h-4" />
                       </div>
@@ -858,32 +871,34 @@ export default function BudgetsPage({
                             : 'bg-[#34C759]/12 text-[#248A3D] dark:text-emerald-400 border border-[#34C759]/25'
                         }`}>
                           {isCreditCard
-                            ? 'Credit Card'
+                            ? t('bud_badge_credit')
                             : isLoan
-                            ? 'Loan Account'
+                            ? t('bud_badge_loan')
                             : isBankAccount
-                            ? 'Bank Account'
+                            ? t('bud_badge_bank')
                             : isDebitAccount
-                            ? 'Debit Account'
-                            : 'Standard'}
+                            ? t('bud_badge_debit')
+                            : t('bud_badge_standard')}
                         </span>
                         {isBudgetShared(b) && (
                           <span
                             className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full font-semibold bg-[#0071E3]/10 text-[#0071E3] dark:bg-[#B9CEE8]/15 dark:text-[#B9CEE8] border border-[#0071E3]/25 dark:border-[#B9CEE8]/30"
                             title={
                               !currentUserUid || isBudgetOwnedByUser(b, currentUserUid, currentUserEmail)
-                                ? `Shared with ${(b.sharedWithEmails || []).join(', ')}`
-                                : `Shared by ${b.ownerName || b.ownerEmail || 'Owner'}`
+                                ? `${t('common_shared')}: ${(b.sharedWithEmails || []).join(', ')}`
+                                : t('bud_shared_by_owner', { owner: b.ownerName || b.ownerEmail || t('common_owner') })
                             }
                           >
                             <Users className="w-2.5 h-2.5" />
                             {!currentUserUid || isBudgetOwnedByUser(b, currentUserUid, currentUserEmail)
-                              ? `Shared (${b.sharedWithEmails?.length || 0})`
-                              : `Shared · ${b.ownerName || b.ownerEmail || 'Owner'}`}
+                              ? t('bud_shared_with', { count: b.sharedWithEmails?.length || 0 })
+                              : t('bud_shared_by_owner', { owner: b.ownerName || b.ownerEmail || t('common_owner') })}
                           </span>
                         )}
                       </div>
-                      <span className="text-[11px] text-[#86868B] block mt-0.5">Category: {b.category || budgetCatName}</span>
+                      <span className="text-[11px] text-[#86868B] block mt-0.5">
+                        {t('bud_category_label', { cat: tCat(b.category || budgetCatName) })}
+                      </span>
                     </div>
                   </div>
 
@@ -892,28 +907,28 @@ export default function BudgetsPage({
                       <button
                         onClick={() => onOpenTransfer(b)}
                         className="px-2.5 py-1 bg-[#0071E3]/10 hover:bg-[#0071E3]/20 text-[#0071E3] dark:text-blue-300 border border-[#0071E3]/25 rounded-full text-xs font-semibold transition flex items-center gap-1"
-                        title="Transfer funds between accounts"
+                        title={t('bud_transfer_tip')}
                       >
                         <ArrowRightLeft className="w-3 h-3" />
-                        <span>Transfer</span>
+                        <span>{t('bud_transfer_btn')}</span>
                       </button>
                     )}
                     {isCreditOrLoan && onOpenRecordPayment && (
                       <button
                         onClick={() => onOpenRecordPayment(b)}
                         className="px-2.5 py-1 bg-[#34C759]/12 hover:bg-[#34C759]/20 text-[#248A3D] dark:text-emerald-400 border border-[#34C759]/25 rounded-full text-xs font-semibold transition"
-                        title="Make a Payment or Abono to this account"
+                        title={t('bud_payment_tip')}
                       >
-                        Payment
+                        {t('bud_payment_btn')}
                       </button>
                     )}
                     <button
                       onClick={() => onOpenEditBudget(b)}
                       className="px-2.5 py-1 bg-[#F2F2F7] hover:bg-[#E5E5EA] dark:bg-[#282828] dark:hover:bg-[#333] rounded-full text-xs font-medium text-[#1D1D1F] dark:text-zinc-300 dark:hover:text-white transition flex items-center gap-1"
-                      title="Edit Budget / Account"
+                      title={t('bud_edit_tooltip')}
                     >
                       <Pencil className="w-3.5 h-3.5 text-[#0071E3]" />
-                      <span>Edit</span>
+                      <span>{t('common_edit')}</span>
                     </button>
                     {onReorderBudget && (
                       <div className="flex items-center gap-0.5 bg-[#F2F2F7] dark:bg-[#282828] rounded-full p-0.5">
@@ -924,7 +939,7 @@ export default function BudgetsPage({
                           }}
                           disabled={budgets.indexOf(b) === 0}
                           className="px-1.5 py-0.5 text-[10px] text-[#86868B] hover:text-[#1D1D1F] dark:hover:text-white disabled:opacity-30 transition"
-                          title="Move Up"
+                          title={t('bud_move_up')}
                         >
                           ▲
                         </button>
@@ -935,7 +950,7 @@ export default function BudgetsPage({
                           }}
                           disabled={budgets.indexOf(b) === budgets.length - 1}
                           className="px-1.5 py-0.5 text-[10px] text-[#86868B] hover:text-[#1D1D1F] dark:hover:text-white disabled:opacity-30 transition"
-                          title="Move Down"
+                          title={t('bud_move_down')}
                         >
                           ▼
                         </button>
@@ -945,7 +960,7 @@ export default function BudgetsPage({
                       <button
                         onClick={() => onDeleteBudget(b.id)}
                         className="p-1.5 hover:bg-[#F2F2F7] dark:hover:bg-[#333] rounded-full text-[#86868B] hover:text-[#D70015] dark:hover:text-rose-400 transition"
-                        title="Delete Budget"
+                        title={t('bud_delete_tooltip')}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -960,14 +975,14 @@ export default function BudgetsPage({
                             }}
                             className="px-2 py-1 rounded-full text-[10px] font-semibold bg-[#FF3B30] text-white hover:bg-rose-600 transition"
                           >
-                            Leave
+                            {t('bud_leave_btn')}
                           </button>
                           <button
                             type="button"
                             onClick={() => setConfirmLeaveBudgetId(null)}
                             className="px-1.5 py-1 rounded-full text-[10px] text-[#86868B] hover:text-[#1D1D1F] dark:hover:text-white"
                           >
-                            Cancel
+                            {t('common_cancel')}
                           </button>
                         </div>
                       ) : (
@@ -975,7 +990,7 @@ export default function BudgetsPage({
                           type="button"
                           onClick={() => setConfirmLeaveBudgetId(b.id)}
                           className="p-1.5 hover:bg-[#F2F2F7] dark:hover:bg-[#333] rounded-full text-[#86868B] hover:text-[#D70015] dark:hover:text-rose-400 transition"
-                          title="Leave Shared Account"
+                          title={t('bud_leave_tip')}
                         >
                           <LogOut className="w-3.5 h-3.5" />
                         </button>
@@ -997,7 +1012,7 @@ export default function BudgetsPage({
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                       <div className="bg-white dark:bg-[#1f1f1f] p-2.5 rounded-xl text-center shadow-2xs border border-black/[0.03] dark:border-transparent">
                         <span className="text-[10px] text-[#86868B] block">
-                          Current Balance
+                          {t('bud_liquid_balance')}
                         </span>
                         <span className={`text-xs font-bold tabular-nums block mt-0.5 ${currentCashBalance >= 0 ? 'text-[#248A3D] dark:text-emerald-400' : 'text-[#D70015] dark:text-rose-400'}`}>
                           {currencySymbol}{currentCashBalance.toLocaleString('en-US', { minimumFractionDigits: 2 })}
@@ -1005,7 +1020,7 @@ export default function BudgetsPage({
                       </div>
                       <div className="bg-white dark:bg-[#1f1f1f] p-2.5 rounded-xl text-center shadow-2xs border border-black/[0.03] dark:border-transparent">
                         <span className="text-[10px] text-[#86868B] block">
-                          Inflows {selectedMonth && selectedMonth !== 'All' ? `(${selectedMonth})` : '(All)'}
+                          {t('bud_inflows')} ({selectedMonth && selectedMonth !== 'All' ? selectedMonth : t('common_all')})
                         </span>
                         <span className="text-xs font-bold tabular-nums text-[#0071E3] dark:text-sky-400 block mt-0.5">
                           +{currencySymbol}{totalInflows.toLocaleString('en-US', { minimumFractionDigits: 2 })}
@@ -1013,7 +1028,7 @@ export default function BudgetsPage({
                       </div>
                       <div className="bg-white dark:bg-[#1f1f1f] p-2.5 rounded-xl text-center shadow-2xs border border-black/[0.03] dark:border-transparent">
                         <span className="text-[10px] text-[#86868B] block">
-                          Outflows {selectedMonth && selectedMonth !== 'All' ? `(${selectedMonth})` : '(All)'}
+                          {t('bud_outflows')} ({selectedMonth && selectedMonth !== 'All' ? selectedMonth : t('common_all')})
                         </span>
                         <span className="text-xs font-bold tabular-nums text-[#D70015] dark:text-rose-400 block mt-0.5">
                           -{currencySymbol}{totalOutflows.toLocaleString('en-US', { minimumFractionDigits: 2 })}
@@ -1021,7 +1036,7 @@ export default function BudgetsPage({
                       </div>
                       <div className="bg-white dark:bg-[#1f1f1f] p-2.5 rounded-xl text-center shadow-2xs border border-black/[0.03] dark:border-transparent">
                         <span className="text-[10px] text-[#86868B] block">
-                          Net Flow {selectedMonth && selectedMonth !== 'All' ? `(${selectedMonth})` : '(All)'}
+                          {t('bud_net_flow')} ({selectedMonth && selectedMonth !== 'All' ? selectedMonth : t('common_all')})
                         </span>
                         <span className={`text-xs font-bold tabular-nums block mt-0.5 ${liquidNetFlow >= 0 ? 'text-[#248A3D] dark:text-[#34C759]' : 'text-[#D70015] dark:text-[#FF3B30]'}`}>
                           {liquidNetFlow >= 0 ? '+' : '-'}{currencySymbol}{Math.abs(liquidNetFlow).toLocaleString('en-US', { minimumFractionDigits: 2 })}
@@ -1031,7 +1046,7 @@ export default function BudgetsPage({
 
                     {isBankAccount && (b.apr || 0) > 0 && (
                       <div className="flex items-center justify-between bg-white dark:bg-[#1f1f1f] px-3 py-1.5 rounded-xl text-[11px] border border-black/[0.03] dark:border-transparent tabular-nums">
-                        <span className="text-[#86868B]">Annual Percentage Yield (APY)</span>
+                        <span className="text-[#86868B]">{t('bud_apy_full')}</span>
                         <span className="font-bold text-[#B25000] dark:text-[#FF9F0A]">{b.apr}%</span>
                       </div>
                     )}
@@ -1040,26 +1055,26 @@ export default function BudgetsPage({
                     <div className="bg-white dark:bg-[#1f1f1f] border border-black/[0.05] dark:border-white/10 rounded-xl px-3 py-2 space-y-1.5 text-[10px] tabular-nums">
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[#6E6E73] dark:text-zinc-300">
                         <span>
-                          Opening: <strong className="text-[#1D1D1F] dark:text-white">{currencySymbol}{openingCashBalance.toLocaleString('en-US', { minimumFractionDigits: 2 })}</strong>
-                          {' + '}In: <strong className="text-[#248A3D] dark:text-[#34C759]">+{currencySymbol}{allTimeInflows.toLocaleString('en-US', { minimumFractionDigits: 2 })}</strong>
-                          {' − '}Out: <strong className="text-[#D70015] dark:text-rose-400">-{currencySymbol}{allTimeOutflows.toLocaleString('en-US', { minimumFractionDigits: 2 })}</strong>
+                          {t('bud_opening')}: <strong className="text-[#1D1D1F] dark:text-white">{currencySymbol}{openingCashBalance.toLocaleString('en-US', { minimumFractionDigits: 2 })}</strong>
+                          {' + '}{t('bud_in')}: <strong className="text-[#248A3D] dark:text-[#34C759]">+{currencySymbol}{allTimeInflows.toLocaleString('en-US', { minimumFractionDigits: 2 })}</strong>
+                          {' − '}{t('bud_out')}: <strong className="text-[#D70015] dark:text-rose-400">-{currencySymbol}{allTimeOutflows.toLocaleString('en-US', { minimumFractionDigits: 2 })}</strong>
                         </span>
                         <div className="flex items-center gap-2">
                           <span>
-                            Expected: <strong className="text-[#1D1D1F] dark:text-white">{currencySymbol}{expectedLiquidBalance.toLocaleString('en-US', { minimumFractionDigits: 2 })}</strong>
+                            {t('bud_expected')}: <strong className="text-[#1D1D1F] dark:text-white">{currencySymbol}{expectedLiquidBalance.toLocaleString('en-US', { minimumFractionDigits: 2 })}</strong>
                           </span>
                         </div>
                       </div>
                       {b.balanceAnchorDate && (
                         <div className="text-[10px] text-[#248A3D] dark:text-[#34C759] flex items-center justify-between gap-2">
                           <span>
-                            Saldo fijado al <strong>{b.balanceAnchorDate}</strong> · movimientos previos ajustan Opening sin inflar este saldo.
+                            {t('bud_anchor_strip', { date: b.balanceAnchorDate })}
                           </span>
                         </div>
                       )}
                       {orphanCategoryCount > 0 && (
                         <div className="text-[#B25000] dark:text-[#FF9F0A] text-[10px]">
-                          Includes {orphanCategoryCount} transaction(s) matched by category name (no explicit account link).
+                          {t('bud_orphan_cat_notice', { count: orphanCategoryCount })}
                         </div>
                       )}
                     </div>
@@ -1072,10 +1087,10 @@ export default function BudgetsPage({
                           className="text-[#1D1D1F] dark:text-zinc-300 flex items-center gap-1 bg-white dark:bg-[#222] border border-black/[0.06] dark:border-transparent px-2.5 py-1 rounded-full font-medium transition"
                         >
                           {isLiquidLedgerExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                          <span>Activity ({allTimeLiquidTxs.length})</span>
+                          <span>{t('bud_activity_btn', { count: allTimeLiquidTxs.length })}</span>
                         </button>
                         <span className="text-[10px] text-[#86868B] tabular-nums">
-                          All-Time Net: <strong className="text-[#1D1D1F] dark:text-white">{allTimeLedgerNet >= 0 ? '+' : '-'}{currencySymbol}{Math.abs(allTimeLedgerNet).toLocaleString('en-US', { minimumFractionDigits: 2 })}</strong>
+                          {t('bud_all_time_net')} <strong className="text-[#1D1D1F] dark:text-white">{allTimeLedgerNet >= 0 ? '+' : '-'}{currencySymbol}{Math.abs(allTimeLedgerNet).toLocaleString('en-US', { minimumFractionDigits: 2 })}</strong>
                         </span>
                       </div>
                     </div>
@@ -1085,7 +1100,7 @@ export default function BudgetsPage({
                         <div className="space-y-1 max-h-64 overflow-y-auto pr-1 scrollbar-thin">
                           {allTimeLiquidTxs.length === 0 ? (
                             <div className="bg-white dark:bg-[#1f1f1f] rounded-xl p-3 text-center text-[11px] text-[#86868B]">
-                              No activity recorded for this account yet.
+                              {t('bud_no_activity')}
                             </div>
                           ) : (
                             (expandedLiquidAllRows[b.id] ? allTimeLiquidTxs : allTimeLiquidTxs.slice(0, 30)).map(txItem => {
@@ -1106,13 +1121,13 @@ export default function BudgetsPage({
                                     <span className="font-medium text-[#1D1D1F] dark:text-zinc-200 truncate block">
                                       {txItem.isTransfer && otherAccount
                                         ? isInflow
-                                          ? `From ${otherAccount.name || otherAccount.category}`
-                                          : `To ${otherAccount.name || otherAccount.category}`
+                                          ? t('bud_from_prefix', { name: otherAccount.name || otherAccount.category })
+                                          : t('bud_to_prefix', { name: otherAccount.name || otherAccount.category })
                                         : txItem.title}
                                     </span>
                                     <span className="text-[10px] text-[#86868B] block tabular-nums">
-                                      {txItem.date} • {txItem.category}
-                                      {isUnlinkedCat ? ' • Category match' : ''}
+                                      {txItem.date} • {tCat(txItem.category)}
+                                      {isUnlinkedCat ? ` • ${t('bud_category_match')}` : ''}
                                     </span>
                                   </div>
                                   <div className="text-right shrink-0">
@@ -1121,7 +1136,7 @@ export default function BudgetsPage({
                                     </span>
                                     {rowBal !== undefined && (
                                       <span className="text-[9px] text-[#86868B] tabular-nums block">
-                                        Bal: {currencySymbol}{rowBal.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                                        {t('bud_bal_short')}: {currencySymbol}{rowBal.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                                       </span>
                                     )}
                                   </div>
@@ -1139,8 +1154,8 @@ export default function BudgetsPage({
                             className="w-full py-1.5 rounded-xl bg-white dark:bg-[#1f1f1f] border border-black/[0.05] dark:border-white/10 text-[10px] font-semibold text-[#0071E3] dark:text-[#5AC8FA] hover:opacity-80 transition"
                           >
                             {expandedLiquidAllRows[b.id]
-                              ? 'Show latest 30 transactions'
-                              : `Show all ${allTimeLiquidTxs.length} transactions`}
+                              ? t('bud_show_latest_30')
+                              : t('bud_show_all_txs', { count: allTimeLiquidTxs.length })}
                           </button>
                         )}
                       </div>
@@ -1166,10 +1181,10 @@ export default function BudgetsPage({
                               }`}
                             >
                               {cycleInfo.status === 'open'
-                                ? 'Ciclo Abierto'
+                                ? t('bud_cc_status_open')
                                 : cycleInfo.status === 'upcoming'
-                                ? 'Próximo Ciclo'
-                                : 'Ciclo Cerrado'}
+                                ? t('bud_cc_status_upcoming')
+                                : t('bud_cc_status_closed')}
                             </span>
                             <span className="text-xs font-bold text-[#1D1D1F] dark:text-white tabular-nums">
                               {cycleInfo.periodLabel}
@@ -1186,7 +1201,7 @@ export default function BudgetsPage({
                                 }))
                               }
                               className="w-6 h-6 rounded-full bg-[#F2F2F7] hover:bg-[#E5E5EA] dark:bg-[#2C2C2E] dark:hover:bg-white/15 flex items-center justify-center text-[#1D1D1F] dark:text-white transition"
-                              title="Ciclo anterior"
+                              title={t('bud_cc_prev_cycle_tip')}
                             >
                               <ChevronLeft className="w-3.5 h-3.5" />
                             </button>
@@ -1215,7 +1230,7 @@ export default function BudgetsPage({
                                 }))
                               }
                               className="w-6 h-6 rounded-full bg-[#F2F2F7] hover:bg-[#E5E5EA] dark:bg-[#2C2C2E] dark:hover:bg-white/15 flex items-center justify-center text-[#1D1D1F] dark:text-white transition"
-                              title="Siguiente ciclo"
+                              title={t('bud_cc_next_cycle_tip')}
                             >
                               <ChevronRight className="w-3.5 h-3.5" />
                             </button>
@@ -1225,39 +1240,39 @@ export default function BudgetsPage({
                         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] pt-1.5 border-t border-black/[0.05] dark:border-white/10 tabular-nums">
                           <span className="text-[#6E6E73] dark:text-zinc-300 flex items-center gap-1">
                             <Calendar className="w-3 h-3 text-[#FF9F0A]" />
-                            Corte: <strong className="text-[#1D1D1F] dark:text-white">{formatShortIsoDate(cycleInfo.cutoffDate)}</strong>
+                            {t('bud_cc_cutoff')}: <strong className="text-[#1D1D1F] dark:text-white">{formatShortIsoDate(cycleInfo.cutoffDate, language)}</strong>
                             {cycleInfo.daysUntilCutoff > 0 && (
                               <span className="text-[10px] text-[#0071E3] dark:text-[#5AC8FA] ml-1">
-                                (en {cycleInfo.daysUntilCutoff}d)
+                                ({t('common_in_days', { days: cycleInfo.daysUntilCutoff })})
                               </span>
                             )}
                             {cycleInfo.daysUntilCutoff === 0 && (
                               <span className="text-[10px] text-[#B25000] dark:text-[#FF9F0A] font-semibold ml-1">
-                                (Hoy)
+                                ({t('common_today')})
                               </span>
                             )}
                             {b.balanceAnchorDate && (
-                              <span className="text-[10px] text-[#86868B] ml-1">· Desde {b.balanceAnchorDate}</span>
+                              <span className="text-[10px] text-[#86868B] ml-1">· {t('bud_cc_from_date', { date: b.balanceAnchorDate })}</span>
                             )}
                           </span>
 
                           {cycleInfo.dueDate ? (
                             <span className="text-[#6E6E73] dark:text-zinc-300 flex items-center gap-1">
                               <Clock className="w-3 h-3 text-[#34C759]" />
-                              Pago límite: <strong className="text-[#1D1D1F] dark:text-white">{formatShortIsoDate(cycleInfo.dueDate)}</strong>
+                              {t('bud_cc_due')}: <strong className="text-[#1D1D1F] dark:text-white">{formatShortIsoDate(cycleInfo.dueDate, language)}</strong>
                               {cycleInfo.daysUntilDue !== null && cycleInfo.daysUntilDue > 0 && (
                                 <span className="text-[10px] text-[#248A3D] dark:text-[#34C759] ml-1">
-                                  (en {cycleInfo.daysUntilDue}d)
+                                  ({t('common_in_days', { days: cycleInfo.daysUntilDue })})
                                 </span>
                               )}
                               {cycleInfo.daysUntilDue === 0 && (
                                 <span className="text-[10px] text-[#B25000] dark:text-[#FF9F0A] font-semibold ml-1">
-                                  (Vence hoy)
+                                  ({t('bud_cc_due_today')})
                                 </span>
                               )}
                               {cycleInfo.isPastDue && cycleNetRemaining > 0 && (
                                 <span className="text-[10px] text-[#D70015] dark:text-[#FF3B30] font-semibold ml-1">
-                                  (Vencido)
+                                  ({t('common_past_due')})
                                 </span>
                               )}
                             </span>
@@ -1267,7 +1282,7 @@ export default function BudgetsPage({
                               onClick={() => onOpenEditBudget(b)}
                               className="text-[10px] text-[#0071E3] hover:underline font-medium"
                             >
-                              + Agregar Día de Pago
+                              {t('bud_cc_add_due_day')}
                             </button>
                           )}
                         </div>
@@ -1275,14 +1290,14 @@ export default function BudgetsPage({
                     ) : (
                       <div className="bg-[#FF9F0A]/10 border border-[#FF9F0A]/30 rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-[11px]">
                         <span className="text-[#B25000] dark:text-amber-300">
-                          Configura el Día de Corte y Día de Pago para operar por ciclo.
+                          {t('bud_cc_setup_msg')}
                         </span>
                         <button
                           type="button"
                           onClick={() => onOpenEditBudget(b)}
                           className="px-2.5 py-1 rounded-full bg-[#FF9F0A] text-black font-semibold text-[10px] shrink-0"
                         >
-                          Configurar
+                          {t('bud_cc_setup_btn')}
                         </button>
                       </div>
                     )}
@@ -1291,7 +1306,7 @@ export default function BudgetsPage({
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                       <div className="bg-white dark:bg-[#1f1f1f] p-2.5 rounded-xl text-center border border-black/[0.03] dark:border-transparent">
                         <span className="text-[10px] text-[#86868B] block">
-                          {cycleInfo ? 'Cargos del Ciclo' : 'Credit Limit'}
+                          {cycleInfo ? t('bud_cc_charges') : t('bud_cc_credit_limit')}
                         </span>
                         <span className="text-xs font-bold tabular-nums text-[#D70015] dark:text-rose-400 block mt-0.5">
                           {cycleInfo
@@ -1301,7 +1316,7 @@ export default function BudgetsPage({
                       </div>
                       <div className="bg-white dark:bg-[#1f1f1f] p-2.5 rounded-xl text-center border border-black/[0.03] dark:border-transparent">
                         <span className="text-[10px] text-[#86868B] block">
-                          {cycleInfo ? 'Pagos a Este Ciclo' : 'Overdraft Allowed'}
+                          {cycleInfo ? t('bud_cc_payments_to_cycle') : t('bud_cc_overdraft_limit')}
                         </span>
                         <span className="text-xs font-bold tabular-nums text-[#248A3D] dark:text-emerald-400 block mt-0.5">
                           {cycleInfo
@@ -1311,16 +1326,16 @@ export default function BudgetsPage({
                         {cycleInfo && (
                           <span className="text-[9px] text-[#86868B] block tabular-nums">
                             {cyclePaymentsTotal > 0
-                              ? `${cardPaymentsInCycle.length} ${cardPaymentsInCycle.length === 1 ? 'pago' : 'pagos'}`
+                              ? `${cardPaymentsInCycle.length} ${cardPaymentsInCycle.length === 1 ? t('bud_cc_payment_singular') : t('bud_cc_payment_plural')}`
                               : paymentsMadeInWindowTotal > 0
-                              ? `Pago ant.: ${currencySymbol}${paymentsMadeInWindowTotal.toLocaleString('en-US', { minimumFractionDigits: 2 })}`
-                              : 'Sin pagos'}
+                              ? t('bud_cc_prior_payment_short', { amount: `${currencySymbol}${paymentsMadeInWindowTotal.toLocaleString('en-US', { minimumFractionDigits: 2 })}` })
+                              : t('bud_cc_no_payments')}
                           </span>
                         )}
                       </div>
                       <div className="bg-white dark:bg-[#1f1f1f] p-2.5 rounded-xl text-center border border-black/[0.03] dark:border-transparent">
                         <span className="text-[10px] text-[#86868B] block">
-                          {cycleInfo ? 'Balance al Corte' : 'APR'}
+                          {cycleInfo ? t('bud_cc_statement_bal') : 'APR'}
                         </span>
                         <span className="text-xs font-bold tabular-nums text-[#1D1D1F] dark:text-white block mt-0.5">
                           {cycleInfo
@@ -1330,20 +1345,20 @@ export default function BudgetsPage({
                         {cycleInfo && (
                           <span className="text-[9px] text-[#86868B] block tabular-nums">
                             {currentCycleUnlistedAdjustment > 0
-                              ? `Incl. ${currencySymbol}${currentCycleUnlistedAdjustment.toFixed(2)} sobregiro`
+                              ? t('bud_cc_incl_overdraft_short', { amount: `${currencySymbol}${currentCycleUnlistedAdjustment.toFixed(2)}` })
                               : priorUnpaidRemaining > 0
-                              ? `Incl. ${currencySymbol}${priorUnpaidRemaining.toFixed(2)} ant.`
-                              : `Pendiente: ${currencySymbol}${remainingStatementDue.toLocaleString('en-US', { minimumFractionDigits: 2 })}`}
+                              ? t('bud_cc_incl_prior_short', { amount: `${currencySymbol}${priorUnpaidRemaining.toFixed(2)}` })
+                              : t('bud_cc_pending_short', { amount: `${currencySymbol}${remainingStatementDue.toLocaleString('en-US', { minimumFractionDigits: 2 })}` })}
                           </span>
                         )}
                       </div>
                       <div className="bg-white dark:bg-[#1f1f1f] p-2.5 rounded-xl text-center border border-black/[0.03] dark:border-transparent">
-                        <span className="text-[10px] text-[#86868B] block">Balance Total Usado</span>
+                        <span className="text-[10px] text-[#86868B] block">{t('bud_cc_total_used')}</span>
                         <span className="text-xs font-bold tabular-nums text-[#B25000] dark:text-amber-400 block mt-0.5">
                           {currencySymbol}{usedBalance.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                         </span>
                         <span className="text-[9px] text-[#86868B] block tabular-nums">
-                          Límite: {currencySymbol}{ccCalc.baseCreditLimit.toLocaleString()}
+                          {t('bud_cc_limit_short', { amount: `${currencySymbol}${ccCalc.baseCreditLimit.toLocaleString()}` })}
                         </span>
                       </div>
                     </div>
@@ -1352,8 +1367,8 @@ export default function BudgetsPage({
                     {cycleInfo && isHistoricalCardCycle && (
                       <div className="bg-white dark:bg-[#1f1f1f] border border-black/[0.05] dark:border-white/10 rounded-xl px-3 py-2 text-[10px] text-[#6E6E73] dark:text-zinc-400 leading-snug">
                         {isPreAnchorCycle && !isPreTrackingCycle
-                          ? `Ciclo histórico anterior al ${b.balanceAnchorDate} (ya cubierto por tu balance inicial).`
-                          : `Ciclo histórico anterior a ${formatMonthKeyLabel(cardTrackingStartCycle!)}.`}
+                          ? t('bud_cc_hist_pre_anchor', { date: b.balanceAnchorDate || '' })
+                          : t('bud_cc_hist_pre_track', { label: formatMonthKeyLabel(cardTrackingStartCycle!, language) })}
                       </div>
                     )}
 
@@ -1363,7 +1378,7 @@ export default function BudgetsPage({
                         {priorUnpaidRemaining > 0 && (
                           <div className="flex items-center justify-between gap-2">
                             <span className="font-medium text-[#B25000] dark:text-[#FF9F0A]">
-                              Ciclo anterior sin pagar
+                              {t('bud_cc_prior_unpaid')}
                             </span>
                             <span className="font-semibold text-[#D70015] dark:text-rose-400 shrink-0">
                               {currencySymbol}{priorUnpaidRemaining.toLocaleString('en-US', { minimumFractionDigits: 2 })}
@@ -1372,7 +1387,7 @@ export default function BudgetsPage({
                         )}
                         {paymentsMadeInWindowTotal > 0 && (
                           <div className="flex items-center justify-between gap-2 text-[#6E6E73] dark:text-zinc-300">
-                            <span>Pagos al ciclo anterior (no descuenta este ciclo)</span>
+                            <span>{t('bud_cc_payments_to_prior')}</span>
                             <span className="font-semibold text-[#248A3D] dark:text-emerald-400 shrink-0">
                               -{currencySymbol}{paymentsMadeInWindowTotal.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                             </span>
@@ -1381,7 +1396,7 @@ export default function BudgetsPage({
                         {currentCycleUnlistedAdjustment > 0 && (
                           <div className="flex items-center justify-between gap-2 text-[#B25000] dark:text-[#FF9F0A]">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <span>+ Sobregiro / Cargos adicionales</span>
+                              <span>{t('bud_cc_extra_overdraft')}</span>
                               {onRecordCardOverdraftCharge && (
                                 <button
                                   type="button"
@@ -1401,7 +1416,7 @@ export default function BudgetsPage({
                                   }}
                                   className="px-2 py-0.5 rounded-full bg-[#FF9F0A]/15 hover:bg-[#FF9F0A]/25 text-[#B25000] dark:text-[#FF9F0A] text-[10px] font-semibold transition cursor-pointer"
                                 >
-                                  Registrar
+                                  {t('bud_cc_register_btn')}
                                 </button>
                               )}
                             </div>
@@ -1412,7 +1427,7 @@ export default function BudgetsPage({
                         )}
                         {cycleCreditsTotal > 0 && (
                           <div className="flex items-center justify-between text-[#6E6E73] dark:text-zinc-300">
-                            <span>− Cashback / Reembolsos ({cardCreditsInCycle.length})</span>
+                            <span>− {t('bud_cc_cashback_credits')} ({cardCreditsInCycle.length})</span>
                             <span className="font-semibold text-[#248A3D] dark:text-emerald-400">
                               -{currencySymbol}{cycleCreditsTotal.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                             </span>
@@ -1420,7 +1435,7 @@ export default function BudgetsPage({
                         )}
                         {paymentsInWindowForCurrentTotal > 0 && (
                           <div className="flex items-center justify-between text-[#6E6E73] dark:text-zinc-300">
-                            <span>− Pagos anticipados a este ciclo</span>
+                            <span>{t('bud_cc_early_payments')}</span>
                             <span className="font-semibold text-[#248A3D] dark:text-emerald-400">
                               -{currencySymbol}{paymentsInWindowForCurrentTotal.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                             </span>
@@ -1428,7 +1443,7 @@ export default function BudgetsPage({
                         )}
                         {postCutoffPaymentsTotal > 0 && (
                           <div className="flex items-center justify-between text-[#6E6E73] dark:text-zinc-300">
-                            <span>− Pagos post-corte ({postCutoffPaymentsTowardDue.length})</span>
+                            <span>{t('bud_cc_post_cutoff_line', { count: postCutoffPaymentsTowardDue.length })}</span>
                             <span className="font-semibold text-[#248A3D] dark:text-emerald-400">
                               -{currencySymbol}{postCutoffPaymentsTotal.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                             </span>
@@ -1459,7 +1474,7 @@ export default function BudgetsPage({
                             }`}
                           >
                             {softCapEval.level !== 'safe' && <AlertTriangle className="w-3.5 h-3.5 shrink-0" />}
-                            Tope del Ciclo: {softCapEval.label}
+                            {t('bud_cc_soft_cap')}: {softCapEval.label}
                           </span>
                           <span className="text-[#6E6E73] dark:text-zinc-300 font-semibold">
                             {currencySymbol}{softCapEval.cycleSpent.toLocaleString('en-US', { minimumFractionDigits: 2 })} / {currencySymbol}{softCapEval.softCap.toLocaleString('en-US', { minimumFractionDigits: 2 })}
@@ -1488,10 +1503,10 @@ export default function BudgetsPage({
                         <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums">
                           <span className="font-bold text-[#1D1D1F] dark:text-white flex items-center gap-1.5">
                             <Layers className="w-3.5 h-3.5 text-[#0071E3]" />
-                            Cuotas / Diferidos ({installmentsSummary.activeCount})
+                            {t('bud_cc_installments')} ({installmentsSummary.activeCount})
                           </span>
                           <span className="text-[#B25000] dark:text-[#FF9F0A] font-semibold">
-                            Comprometido: {currencySymbol}{installmentsSummary.remainingCommittedTotal.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                            {t('bud_cc_committed', { amount: `${currencySymbol}${installmentsSummary.remainingCommittedTotal.toLocaleString('en-US', { minimumFractionDigits: 2 })}` })}
                           </span>
                         </div>
                         <div className="space-y-1">
@@ -1502,12 +1517,12 @@ export default function BudgetsPage({
                             >
                               <div className="min-w-0 flex-1">
                                 <span className={`font-medium truncate block ${inst.isActive ? 'text-[#1D1D1F] dark:text-white' : 'line-through text-[#86868B]'}`}>
-                                  {inst.title} ({inst.monthsPaid}/{inst.termMonths} cuotas)
+                                  {inst.title} ({inst.monthsPaid}/{inst.termMonths} {t('bud_cc_quots_label')})
                                 </span>
                               </div>
                               <div className="flex items-center gap-2 shrink-0">
                                 <span className="font-semibold text-[#1D1D1F] dark:text-white">
-                                  {currencySymbol}{inst.monthlyQuota.toLocaleString('en-US', { minimumFractionDigits: 2 })}/mes
+                                  {currencySymbol}{inst.monthlyQuota.toLocaleString('en-US', { minimumFractionDigits: 2 })}{t('bud_cc_per_mo')}
                                 </span>
                                 {onUpdateCardInstallments && inst.isActive && inst.monthsPaid < inst.termMonths && (
                                   <button
@@ -1521,9 +1536,9 @@ export default function BudgetsPage({
                                       onUpdateCardInstallments(b.id, nextList);
                                     }}
                                     className="px-2 py-0.5 rounded-full bg-[#34C759]/15 text-[#248A3D] dark:text-[#34C759] font-semibold text-[10px]"
-                                    title="Marcar +1 cuota pagada"
+                                    title={t('bud_cc_mark_quota_tip')}
                                   >
-                                    +1 Cuota
+                                    {t('bud_cc_inst_plus_one')}
                                   </button>
                                 )}
                               </div>
@@ -1537,11 +1552,11 @@ export default function BudgetsPage({
                     <div className="space-y-1.5 pt-0.5">
                       <div className="flex justify-between text-[11px] text-[#86868B] tabular-nums">
                         <span>
-                          Uso: {utilizationPct}%
-                          {installmentsSummary.remainingCommittedTotal > 0 ? ' (incl. cuotas)' : ''}
+                          {t('bud_cc_utilization_pct', { pct: utilizationPct })}
+                          {installmentsSummary.remainingCommittedTotal > 0 ? t('bud_cc_incl_installments') : ''}
                         </span>
                         <span className="text-[#248A3D] dark:text-emerald-400 font-semibold">
-                          Disponible: {currencySymbol}{availableCredit.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                          {t('bud_cc_available_amt', { amount: `${currencySymbol}${availableCredit.toLocaleString('en-US', { minimumFractionDigits: 2 })}` })}
                         </span>
                       </div>
                       <div className="w-full bg-[#E5E5EA] dark:bg-[#121212] h-2 rounded-full overflow-hidden border border-black/[0.04] dark:border-[#292929]">
@@ -1555,7 +1570,7 @@ export default function BudgetsPage({
                       </div>
                       {usedBalance > ccCalc.baseCreditLimit && (
                         <span className="text-[10px] text-[#B25000] dark:text-amber-400 block tabular-nums">
-                          Sobregiro: {currencySymbol}{(usedBalance - ccCalc.baseCreditLimit).toLocaleString('en-US', { minimumFractionDigits: 2 })} sobre el límite base
+                          {t('bud_cc_overdraft_over_base', { amount: `${currencySymbol}${(usedBalance - ccCalc.baseCreditLimit).toLocaleString('en-US', { minimumFractionDigits: 2 })}` })}
                         </span>
                       )}
                     </div>
@@ -1571,7 +1586,7 @@ export default function BudgetsPage({
                           >
                             {isCycleLedgerExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
                             <span>
-                              {isCycleLedgerExpanded ? 'Ocultar' : 'Ver'} Movimientos del Ciclo ({cycleAllTxs.length})
+                              {isCycleLedgerExpanded ? t('bud_cc_hide_movs') : t('bud_cc_view_movs')} {t('bud_cc_cycle_movs', { count: cycleAllTxs.length })}
                             </span>
                           </button>
                         </div>
@@ -1580,7 +1595,7 @@ export default function BudgetsPage({
                           <div className="space-y-1 max-h-56 overflow-y-auto pr-1 scrollbar-thin">
                             {cycleAllTxs.length === 0 ? (
                               <div className="bg-white dark:bg-[#1f1f1f] rounded-xl p-3 text-center text-[11px] text-[#86868B]">
-                                No hay cargos ni pagos registrados en el ciclo {cycleInfo.periodLabel}.
+                                {t('bud_cc_no_cycle_movs', { period: cycleInfo.periodLabel })}
                               </div>
                             ) : (
                               cycleAllTxs.map(({ tx: txItem, role }) => {
@@ -1597,23 +1612,23 @@ export default function BudgetsPage({
                                         </span>
                                         {role === 'cycle_payment' && (
                                           <span className="px-1.5 py-0.5 rounded-full text-[9px] font-semibold bg-[#34C759]/15 text-[#248A3D] dark:text-[#34C759] shrink-0">
-                                            Pago → Este Ciclo
+                                            {t('bud_cc_pay_this_cycle')}
                                           </span>
                                         )}
                                         {role === 'cycle_settlement' && (
                                           <span className="px-1.5 py-0.5 rounded-full text-[9px] font-semibold bg-[#0071E3]/15 text-[#0071E3] dark:text-[#5AC8FA] shrink-0">
-                                            Pago Post-Corte
+                                            {t('bud_cc_pay_post_cutoff')}
                                           </span>
                                         )}
                                         {role === 'cycle_credit' && (
                                           <span className="px-1.5 py-0.5 rounded-full text-[9px] font-semibold bg-[#34C759]/15 text-[#248A3D] dark:text-[#34C759] shrink-0">
-                                            Cashback / Reembolso
+                                            {t('bud_cc_cashback_credits')}
                                           </span>
                                         )}
                                       </div>
                                       <span className="text-[10px] text-[#86868B] block tabular-nums">
-                                        {txItem.date} • {txItem.category}
-                                        {txItem.statementCycle ? ` • Estado ${txItem.statementCycle}` : ''}
+                                        {txItem.date} • {tCat(txItem.category)}
+                                        {txItem.statementCycle ? ` • ${t('bud_cc_stmt_tag', { cycle: txItem.statementCycle })}` : ''}
                                       </span>
                                     </div>
                                     <span
@@ -1640,42 +1655,42 @@ export default function BudgetsPage({
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                       <div className="bg-white dark:bg-[#1f1f1f] p-2.5 rounded-xl text-center border border-black/[0.03] dark:border-transparent">
                         <span className="text-[10px] text-[#86868B] block">
-                          {loanRatePeriod === 'monthly' ? 'Monthly Rate' : 'Interest (APR)'}
+                          {loanRatePeriod === 'monthly' ? t('bud_loan_monthly_rate') : t('bud_loan_interest_apr')}
                         </span>
                         <span className="text-xs font-bold tabular-nums text-[#8944AB] dark:text-purple-400 block mt-0.5">
                           {b.apr || 0}%
                         </span>
                         <span className="text-[9px] text-[#86868B] block tabular-nums">
-                          {monthlyRatePct.toFixed(2)}%/mo • {loanCalcMethod === 'flat' ? 'Flat' : 'Amort.'}
+                          {monthlyRatePct.toFixed(2)}%{t('bud_cc_per_mo')} • {loanCalcMethod === 'flat' ? t('bud_loan_flat') : t('bud_loan_amort')}
                         </span>
                       </div>
                       <div className="bg-white dark:bg-[#1f1f1f] p-2.5 rounded-xl text-center border border-black/[0.03] dark:border-transparent">
-                        <span className="text-[10px] text-[#86868B] block">Loan Principal</span>
+                        <span className="text-[10px] text-[#86868B] block">{t('bud_loan_principal')}</span>
                         <span className="text-xs font-bold tabular-nums text-[#1D1D1F] dark:text-white block mt-0.5">{currencySymbol}{loanPrincipal.toLocaleString()}</span>
                         <span className="text-[9px] text-[#86868B] block tabular-nums">
-                          Total Int: {currencySymbol}{totalLoanInterest.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                          {t('bud_loan_total_int_short', { amount: `${currencySymbol}${totalLoanInterest.toLocaleString('en-US', { minimumFractionDigits: 2 })}` })}
                         </span>
                       </div>
                       <div className="bg-white dark:bg-[#1f1f1f] p-2.5 rounded-xl text-center border border-black/[0.03] dark:border-transparent">
-                        <span className="text-[10px] text-[#86868B] block">Rem. Principal</span>
+                        <span className="text-[10px] text-[#86868B] block">{t('bud_loan_rem_principal')}</span>
                         <span className="text-xs font-bold tabular-nums text-[#D70015] dark:text-rose-400 block mt-0.5">
                           {currencySymbol}{usedBalance.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                         </span>
                         {loanQuotas.length > 0 && (
                           <span className="text-[9px] text-[#86868B] block tabular-nums">
-                            +Int: {currencySymbol}{remainingLoanInterest.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                            {t('bud_loan_rem_int_short', { amount: `${currencySymbol}${remainingLoanInterest.toLocaleString('en-US', { minimumFractionDigits: 2 })}` })}
                           </span>
                         )}
                       </div>
                       <div className="bg-white dark:bg-[#1f1f1f] p-2.5 rounded-xl text-center border border-black/[0.03] dark:border-transparent">
-                        <span className="text-[10px] text-[#86868B] block">Monthly Quota</span>
+                        <span className="text-[10px] text-[#86868B] block">{t('bud_loan_monthly_quota')}</span>
                         <span className="text-xs font-bold tabular-nums text-[#248A3D] dark:text-emerald-400 block mt-0.5">
                           {currencySymbol}{computedQuota.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                         </span>
                         <span className="text-[9px] text-[#86868B] block tabular-nums">
                           {loanQuotas.length > 0
-                            ? `Payoff Left: ${currencySymbol}${totalLoanPayoffLeft.toLocaleString('en-US', { minimumFractionDigits: 2 })}`
-                            : `Repay: ${currencySymbol}${(loanPrincipal + totalLoanInterest).toLocaleString('en-US', { minimumFractionDigits: 2 })}`}
+                            ? t('bud_loan_payoff_left', { amount: `${currencySymbol}${totalLoanPayoffLeft.toLocaleString('en-US', { minimumFractionDigits: 2 })}` })
+                            : t('bud_loan_repay_total', { amount: `${currencySymbol}${(loanPrincipal + totalLoanInterest).toLocaleString('en-US', { minimumFractionDigits: 2 })}` })}
                         </span>
                       </div>
                     </div>
@@ -1683,10 +1698,12 @@ export default function BudgetsPage({
                     {/* Loan Payoff Progress */}
                     <div className="space-y-1">
                       <div className="flex justify-between text-[11px] text-[#86868B] tabular-nums">
-                        <span>Principal Paid Off: {loanPaidOffPct}%</span>
+                        <span>{t('bud_loan_paid_off')}: {loanPaidOffPct}%</span>
                         <span className="text-[#1D1D1F] dark:text-zinc-300 font-medium">
-                          {b.loanTermMonths ? `${b.loanTermMonths} Months Term • ` : ''}
-                          {loanQuotas.length > 0 ? `${paidQuotasCount}/${loanQuotas.length} Quotas Paid` : 'No schedule yet'}
+                          {b.loanTermMonths ? t('bud_loan_term_months', { term: b.loanTermMonths }) : ''}
+                          {loanQuotas.length > 0
+                            ? t('bud_loan_quotas_paid_of', { paid: paidQuotasCount, total: loanQuotas.length })
+                            : t('bud_loan_no_schedule')}
                         </span>
                       </div>
                       <div className="w-full bg-[#E5E5EA] dark:bg-[#121212] h-2 rounded-full overflow-hidden border border-black/[0.04] dark:border-[#292929]">
@@ -1705,12 +1722,15 @@ export default function BudgetsPage({
                       <div className="bg-[#0071E3]/10 border border-[#0071E3]/25 rounded-xl p-2.5 flex items-center justify-between gap-2 text-xs">
                         <div className="min-w-0">
                           <span className="text-[#0071E3] dark:text-blue-300 font-semibold block tabular-nums">
-                            Unlinked transfer / payment: {currencySymbol}{unlinkedLoanTotal.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                            {t('bud_loan_unlinked_warn')}: {currencySymbol}{unlinkedLoanTotal.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                           </span>
                           <span className="text-[10px] text-[#6E6E73] dark:text-zinc-400 block mt-0.5 tabular-nums">
                             {unlinkedLoanTotal >= nextDueQuota.amount - 1.0
-                              ? `Covers Quota #${nextDueQuota.quotaNumber} without creating a duplicate payment.`
-                              : `Remaining to finish Quota #${nextDueQuota.quotaNumber}: ${currencySymbol}${Math.max(0, nextDueQuota.amount - unlinkedLoanTotal).toLocaleString('en-US', { minimumFractionDigits: 2 })}`}
+                              ? t('bud_loan_covers_quota', { num: nextDueQuota.quotaNumber })
+                              : t('bud_loan_rem_finish_quota', {
+                                  num: nextDueQuota.quotaNumber,
+                                  amount: `${currencySymbol}${Math.max(0, nextDueQuota.amount - unlinkedLoanTotal).toLocaleString('en-US', { minimumFractionDigits: 2 })}`
+                                })}
                           </span>
                         </div>
                         {onReconcileLoanPayments && unlinkedLoanTotal >= nextDueQuota.amount - 1.0 && (
@@ -1719,7 +1739,7 @@ export default function BudgetsPage({
                             onClick={() => onReconcileLoanPayments(b.id)}
                             className="bg-[#0071E3] hover:bg-[#0077ED] text-white px-2.5 py-1.5 rounded-full text-[11px] font-semibold shrink-0 transition"
                           >
-                            Apply to Quotas
+                            {t('bud_loan_apply_quotas_btn')}
                           </button>
                         )}
                       </div>
@@ -1731,19 +1751,20 @@ export default function BudgetsPage({
                       const quotaPaidSoFar = Number(nextDueQuota.paidAmount || 0);
                       const quotaRemaining = Math.max(0, Number((nextDueQuota.amount - quotaPaidSoFar).toFixed(2)));
                       const partialRemDue = Math.max(0, Number((quotaRemaining - unlinkedLoanTotal).toFixed(2)));
+                      void partialRemDue;
                       return (
                         <div className="bg-[#AF52DE]/10 border border-[#AF52DE]/25 rounded-xl p-2.5 flex items-center justify-between gap-2 text-xs">
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5 text-[#8944AB] dark:text-purple-300 font-semibold tabular-nums">
                               <Calendar className="w-3.5 h-3.5 shrink-0" />
-                              <span>Next Quota #{nextDueQuota.quotaNumber} • Due {nextDueQuota.dueDate}</span>
+                              <span>{t('bud_loan_next_quota', { num: nextDueQuota.quotaNumber })} • {t('bud_loan_due_date', { date: nextDueQuota.dueDate })}</span>
                             </div>
                             <span className="text-[10px] text-[#6E6E73] dark:text-zinc-400 block mt-0.5 tabular-nums">
-                              Principal: {currencySymbol}{nextDueQuota.principalAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })} • Interest: {currencySymbol}{nextDueQuota.interestAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                              {t('tx_principal_short')}: {currencySymbol}{nextDueQuota.principalAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })} • {t('tx_interest_short')}: {currencySymbol}{nextDueQuota.interestAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                             </span>
                             {quotaPaidSoFar > 0 && (
                               <span className="text-[10px] text-[#248A3D] dark:text-[#34C759] font-medium block mt-0.5 tabular-nums">
-                                Abonado: {currencySymbol}{quotaPaidSoFar.toLocaleString('en-US', { minimumFractionDigits: 2 })} • Resta por pagar: {currencySymbol}{quotaRemaining.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                                {t('bud_loan_paid_sofar')}: {currencySymbol}{quotaPaidSoFar.toLocaleString('en-US', { minimumFractionDigits: 2 })} • {t('bud_loan_left_to_pay')}: {currencySymbol}{quotaRemaining.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                               </span>
                             )}
                           </div>
@@ -1755,8 +1776,8 @@ export default function BudgetsPage({
                                 className="bg-[#AF52DE] hover:bg-purple-600 text-white px-3 py-1.5 rounded-full text-[11px] font-semibold transition tabular-nums"
                               >
                                 {quotaPaidSoFar > 0
-                                  ? `Abonar / Pagar Restante (${currencySymbol}${quotaRemaining.toLocaleString('en-US', { minimumFractionDigits: 2 })})`
-                                  : `Pagar Cuota (${currencySymbol}${nextDueQuota.amount.toLocaleString('en-US', { minimumFractionDigits: 2 })})`}
+                                  ? t('bud_loan_pay_remaining', { amount: `${currencySymbol}${quotaRemaining.toLocaleString('en-US', { minimumFractionDigits: 2 })}` })
+                                  : t('bud_loan_pay_quota', { amount: `${currencySymbol}${nextDueQuota.amount.toLocaleString('en-US', { minimumFractionDigits: 2 })}` })}
                               </button>
                             )}
                             {coveredByTransfer && onToggleLoanQuotaPaid && (
@@ -1765,7 +1786,7 @@ export default function BudgetsPage({
                                 onClick={() => onToggleLoanQuotaPaid(b.id, nextDueQuota.id)}
                                 className="bg-[#0071E3] hover:bg-[#0077ED] text-white px-2.5 py-1.5 rounded-full text-[11px] font-semibold transition"
                               >
-                                Aplicar Transferencia
+                                {t('bud_loan_apply_transfer')}
                               </button>
                             )}
                           </div>
@@ -1783,7 +1804,10 @@ export default function BudgetsPage({
                             className="text-[11px] text-[#1D1D1F] dark:text-zinc-300 dark:hover:text-white flex items-center gap-1 bg-white dark:bg-[#222] border border-black/[0.06] dark:border-transparent px-2.5 py-1 rounded-full transition font-medium"
                           >
                             {isScheduleExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                            <span>{isScheduleExpanded ? 'Hide' : 'Follow'} Monthly Quotas ({paidQuotasCount}/{loanQuotas.length})</span>
+                            <span>
+                              {isScheduleExpanded ? t('bud_loan_hide_quotas') : t('bud_loan_follow_quotas')}{' '}
+                              {t('bud_loan_monthly_quotas_btn', { paid: paidQuotasCount, total: loanQuotas.length })}
+                            </span>
                           </button>
                         )}
                         {loanQuotas.length === 0 && onGenerateLoanQuotas && loanPrincipal > 0 && (
@@ -1793,7 +1817,7 @@ export default function BudgetsPage({
                             className="text-[11px] text-[#0E0E11] dark:text-[#ECC7EC] flex items-center gap-1 border border-black/[0.14] dark:border-white/[0.18] hover:bg-black/[0.04] dark:hover:bg-white/[0.07] px-2.5 py-1 rounded-full transition font-medium cursor-pointer"
                           >
                             <Calculator className="w-3.5 h-3.5" />
-                            <span>Auto-Generate Quotas</span>
+                            <span>{t('bud_loan_autogen_quotas')}</span>
                           </button>
                         )}
                       </div>
@@ -1805,7 +1829,7 @@ export default function BudgetsPage({
                           className="text-[11px] text-[#248A3D] dark:text-emerald-400 flex items-center gap-1 bg-[#34C759]/12 hover:bg-[#34C759]/20 border border-[#34C759]/25 px-2.5 py-1 rounded-full transition font-medium"
                         >
                           <Plus className="w-3 h-3" />
-                          <span>{addingQuotaLoanId === b.id ? 'Cancel' : 'Create Quota'}</span>
+                          <span>{addingQuotaLoanId === b.id ? t('common_cancel') : t('bud_loan_create_quota')}</span>
                         </button>
                       )}
                     </div>
@@ -1813,10 +1837,10 @@ export default function BudgetsPage({
                     {/* Inline Create Quota Form */}
                     {addingQuotaLoanId === b.id && (
                       <form onSubmit={e => handleSaveInlineQuota(e, b.id)} className="bg-white dark:bg-[#121212] border border-black/[0.06] dark:border-[#2d2d2d] rounded-xl p-3 space-y-2.5">
-                        <span className="text-[11px] font-semibold text-[#1D1D1F] dark:text-white block">Add Monthly Quota</span>
+                        <span className="text-[11px] font-semibold text-[#1D1D1F] dark:text-white block">{t('bud_loan_add_monthly_quota')}</span>
                         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                           <div>
-                            <label className="text-[10px] text-[#86868B] block mb-0.5">Due Date</label>
+                            <label className="text-[10px] text-[#86868B] block mb-0.5">{t('bud_loan_due_date_col')}</label>
                             <input
                               type="date"
                               required
@@ -1826,7 +1850,7 @@ export default function BudgetsPage({
                             />
                           </div>
                           <div>
-                            <label className="text-[10px] text-[#86868B] block mb-0.5">Principal ({currencySymbol})</label>
+                            <label className="text-[10px] text-[#86868B] block mb-0.5">{t('bud_loan_principal_col', { currency: currencySymbol })}</label>
                             <input
                               type="number"
                               step="0.01"
@@ -1843,7 +1867,7 @@ export default function BudgetsPage({
                             />
                           </div>
                           <div>
-                            <label className="text-[10px] text-[#86868B] block mb-0.5">Interest ({currencySymbol})</label>
+                            <label className="text-[10px] text-[#86868B] block mb-0.5">{t('bud_loan_interest_col', { currency: currencySymbol })}</label>
                             <input
                               type="number"
                               step="0.01"
@@ -1860,7 +1884,7 @@ export default function BudgetsPage({
                             />
                           </div>
                           <div>
-                            <label className="text-[10px] text-[#86868B] block mb-0.5">Quota Total ({currencySymbol})</label>
+                            <label className="text-[10px] text-[#86868B] block mb-0.5">{t('bud_loan_quota_total_col', { currency: currencySymbol })}</label>
                             <input
                               type="number"
                               step="0.01"
@@ -1878,7 +1902,7 @@ export default function BudgetsPage({
                             type="submit"
                             className="bg-[#34C759] hover:bg-emerald-500 text-black px-3 py-1 rounded-full text-[11px] font-semibold"
                           >
-                            Save Quota
+                            {t('bud_loan_save_quota')}
                           </button>
                         </div>
                       </form>
@@ -1916,16 +1940,16 @@ export default function BudgetsPage({
                                 <div className="min-w-0 flex-1">
                                   <div className="flex items-center gap-2">
                                     <span className={`font-medium truncate tabular-nums ${q.isPaid ? 'line-through text-[#86868B]' : 'text-[#1D1D1F] dark:text-zinc-200'}`}>
-                                      Quota #{q.quotaNumber} • {q.dueDate}
+                                      {t('default_quota_label', { num: q.quotaNumber })} • {q.dueDate}
                                     </span>
                                     {!q.isPaid && quotaPaid > 0 && (
                                       <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded-full bg-[#34C759]/15 text-[#248A3D] dark:text-[#34C759] tabular-nums">
-                                        Abonado {currencySymbol}{quotaPaid.toFixed(2)}
+                                        {t('bud_loan_quota_paid_amt', { amount: `${currencySymbol}${quotaPaid.toFixed(2)}` })}
                                       </span>
                                     )}
                                   </div>
                                   <span className="text-[10px] text-[#86868B] block tabular-nums">
-                                    Prin: {currencySymbol}{q.principalAmount.toFixed(2)} | Int: {currencySymbol}{q.interestAmount.toFixed(2)} | Bal: {currencySymbol}{q.remainingBalance.toFixed(2)}
+                                    {t('bud_loan_prin_short')}: {currencySymbol}{q.principalAmount.toFixed(2)} | {t('bud_loan_int_short')}: {currencySymbol}{q.interestAmount.toFixed(2)} | {t('bud_bal_short')}: {currencySymbol}{q.remainingBalance.toFixed(2)}
                                   </span>
                                 </div>
                               </button>
@@ -1936,7 +1960,7 @@ export default function BudgetsPage({
                                   </span>
                                   {!q.isPaid && quotaPaid > 0 && (
                                     <span className="text-[10px] text-[#AF52DE] font-medium tabular-nums block">
-                                      Resta: {currencySymbol}{quotaRem.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                                      {t('bud_loan_quota_rem_amt', { amount: `${currencySymbol}${quotaRem.toLocaleString('en-US', { minimumFractionDigits: 2 })}` })}
                                     </span>
                                   )}
                                 </div>
@@ -1946,7 +1970,7 @@ export default function BudgetsPage({
                                     onClick={() => onOpenPayLoanQuota(b, q)}
                                     className="text-[10px] font-semibold px-2 py-1 rounded-full bg-[#AF52DE]/15 hover:bg-[#AF52DE]/25 text-[#8944AB] dark:text-purple-300 transition"
                                   >
-                                    {quotaPaid > 0 ? 'Abonar' : 'Pagar'}
+                                    {quotaPaid > 0 ? t('bud_loan_pay_partial_btn') : t('bud_loan_pay_btn')}
                                   </button>
                                 )}
                                 {onDeleteLoanQuota && (
@@ -1954,7 +1978,7 @@ export default function BudgetsPage({
                                     type="button"
                                     onClick={() => onDeleteLoanQuota(b.id, q.id)}
                                     className="text-[#86868B] hover:text-[#D70015] dark:hover:text-rose-400 p-0.5"
-                                    title="Delete Quota"
+                                    title={t('bud_loan_delete_quota_tip')}
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
                                   </button>
@@ -1969,18 +1993,18 @@ export default function BudgetsPage({
                     {totalPaymentsMade > 0 && (
                       <div className="text-[11px] text-[#248A3D] dark:text-emerald-400 pt-1 space-y-0.5 tabular-nums">
                         <div className="flex items-center justify-between">
-                          <span>Total Payments / Abonos recorded:</span>
+                          <span>{t('bud_loan_total_payments_rec')}</span>
                           <span className="font-semibold">{currencySymbol}{totalPaymentsMade.toLocaleString('en-US', { minimumFractionDigits: 2 })}</span>
                         </div>
                         <div className="flex items-center justify-between text-[10px] text-[#6E6E73] dark:text-zinc-400">
-                          <span>Applied Split (Principal / Interest):</span>
+                          <span>{t('bud_loan_applied_split')}</span>
                           <span>
                             <span className="text-[#8944AB] dark:text-purple-300 font-medium">
-                              Prin: {currencySymbol}{totalLoanPrincipalPaid.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                              {t('bud_loan_prin_short')}: {currencySymbol}{totalLoanPrincipalPaid.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                             </span>
                             {' • '}
                             <span className="text-[#B25000] dark:text-amber-300 font-medium">
-                              Int: {currencySymbol}{totalLoanInterestPaid.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                              {t('bud_loan_int_short')}: {currencySymbol}{totalLoanInterestPaid.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                             </span>
                           </span>
                         </div>
@@ -2006,14 +2030,14 @@ export default function BudgetsPage({
                       <div className="flex justify-between text-xs text-[#6E6E73] dark:text-[#9b9b9b] tabular-nums">
                         <span>
                           {isLoan
-                            ? 'This Month Paid'
+                            ? t('bud_prog_this_month_paid')
                             : isCreditCard && cycleInfo
-                            ? `Cargos del Ciclo (${cycleInfo.label})`
-                            : 'Current Month Spent'}
+                            ? t('bud_prog_cycle_charges', { label: cycleInfo.label })
+                            : t('bud_prog_month_spent')}
                           : {currencySymbol}{progressCurrent.toFixed(2)}
                         </span>
                         <span className={isBarOver ? 'text-[#D70015] dark:text-rose-400 font-bold' : 'text-[#1D1D1F] dark:text-white font-semibold'}>
-                          {isLoan ? 'Monthly Quota' : isCreditCard ? 'Cycle Limit' : 'Monthly Limit'}: {currencySymbol}{progressTarget.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                          {isLoan ? t('bud_loan_monthly_quota') : isCreditCard ? t('bud_std_cycle_limit') : t('bud_std_monthly_limit')}: {currencySymbol}{progressTarget.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                         </span>
                       </div>
                       <div className="w-full bg-[#E5E5EA] dark:bg-[#191919] h-2 rounded-full overflow-hidden border border-black/[0.04] dark:border-[#2d2d2d]">
@@ -2027,9 +2051,13 @@ export default function BudgetsPage({
                       </div>
                       <div className="flex justify-between text-[11px] text-[#86868B] tabular-nums">
                         <span>
-                          {progressPct}% of {isLoan ? 'monthly quota paid' : isCreditCard && cycleInfo ? 'cycle limit used' : 'monthly limit used'}
+                          {isLoan
+                            ? t('bud_prog_pct_of_quota', { pct: progressPct })
+                            : isCreditCard && cycleInfo
+                            ? t('bud_prog_pct_of_cycle', { pct: progressPct })
+                            : t('bud_prog_pct_of_month', { pct: progressPct })}
                         </span>
-                        {isBarOver && <span className="text-[#D70015] dark:text-rose-400 font-semibold">Over limit!</span>}
+                        {isBarOver && <span className="text-[#D70015] dark:text-rose-400 font-semibold">{t('bud_prog_over_limit')}</span>}
                       </div>
                     </div>
                   );
@@ -2040,10 +2068,10 @@ export default function BudgetsPage({
                   <div className="space-y-2 bg-[#F5F5F7] dark:bg-[#171717] p-3 rounded-2xl border border-black/[0.04] dark:border-[#262626]">
                     <div className="flex justify-between items-center text-xs">
                       <span className="font-semibold text-[#1D1D1F] dark:text-white">
-                        Belonging Items ({paidItemsCount}/{items.length} Paid)
+                        {t('bud_std_belonging_items', { paid: paidItemsCount, total: items.length })}
                       </span>
                       <span className="text-[10px] text-[#86868B] tabular-nums">
-                        Items Sum: {currencySymbol}{itemsSum.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                        {t('bud_std_items_sum')}: {currencySymbol}{itemsSum.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                       </span>
                     </div>
 
@@ -2071,7 +2099,7 @@ export default function BudgetsPage({
 
                     {extraExpenses > 0 && (
                       <div className="flex justify-between items-center text-[11px] text-[#86868B] pt-2 border-t border-black/[0.06] dark:border-[#262626] px-1 tabular-nums">
-                        <span>+ Other Extra Expenses Buffer:</span>
+                        <span>{t('bud_std_extra_buffer')}</span>
                         <span className="font-semibold text-[#1D1D1F] dark:text-zinc-300">
                           {currencySymbol}{extraExpenses.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                         </span>
@@ -2079,7 +2107,7 @@ export default function BudgetsPage({
                     )}
 
                     <div className="flex justify-between items-center text-[11px] text-[#6E6E73] dark:text-[#aaa] pt-1.5 border-t border-black/[0.06] dark:border-[#242424] px-1 font-medium tabular-nums">
-                      <span>Total of all (Calculated Limit):</span>
+                      <span>{t('bud_std_total_calc')}</span>
                       <span className="font-bold text-[#1D1D1F] dark:text-white">
                         {currencySymbol}{(itemsSum + extraExpenses).toLocaleString('en-US', { minimumFractionDigits: 2 })}
                       </span>

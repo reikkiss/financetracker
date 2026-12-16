@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { X, Calendar, DollarSign, Wallet, CheckCircle2, AlertCircle } from 'lucide-react';
 import { Budget } from './BudgetsPage';
 import { LoanQuota, getTodayIsoLocal } from '../utils/financeMath';
+import { useTranslation } from '../i18n/LanguageContext';
 
 export interface PayLoanQuotaPayload {
   loanId: string;
@@ -31,6 +32,7 @@ export default function PayLoanQuotaModal({
   currencySymbol,
   onConfirmPay
 }: PayLoanQuotaModalProps) {
+  const { t } = useTranslation();
   const [amountStr, setAmountStr] = useState('');
   const [sourceBudgetId, setSourceBudgetId] = useState<string>('');
   const [date, setDate] = useState(getTodayIsoLocal());
@@ -105,16 +107,17 @@ export default function PayLoanQuotaModal({
           <div>
             <div className="flex items-center gap-2">
               <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-[#AF52DE]/15 text-[#8944AB] dark:text-purple-300">
-                Cuota #{quota.quotaNumber}
+                {t('default_quota_label', { num: quota.quotaNumber })}
               </span>
-              <span className="text-xs text-[#86868B]">Vence: {quota.dueDate}</span>
+              <span className="text-xs text-[#86868B]">{t('modal_pay_quota_subtitle', { date: quota.dueDate })}</span>
             </div>
             <h3 className="text-lg font-bold tracking-tight text-[#1D1D1F] dark:text-white mt-1">
-              Pagar Cuota • {loan.name || loan.category}
+              {t('modal_pay_quota_heading', { name: loan.name || loan.category })}
             </h3>
           </div>
           <button
             onClick={onClose}
+            aria-label={t('common_close')}
             className="w-8 h-8 rounded-full bg-[#F2F2F7] hover:bg-[#E5E5EA] dark:bg-white/10 dark:hover:bg-white/20 flex items-center justify-center text-[#86868B] hover:text-[#1D1D1F] dark:hover:text-white transition"
           >
             <X className="w-4 h-4" />
@@ -124,7 +127,7 @@ export default function PayLoanQuotaModal({
         {/* Quota Summary Card */}
         <div className="bg-[#F5F5F7] dark:bg-[#2C2C2E]/60 border border-black/[0.05] dark:border-white/10 rounded-2xl p-3.5 space-y-2">
           <div className="flex justify-between items-baseline text-xs">
-            <span className="text-[#86868B]">Monto total de la cuota:</span>
+            <span className="text-[#86868B]">{t('modal_pay_quota_amt_label')}</span>
             <span className="font-semibold tabular-nums text-[#1D1D1F] dark:text-white">
               {currencySymbol}{quotaTotal.toLocaleString('en-US', { minimumFractionDigits: 2 })}
             </span>
@@ -132,7 +135,7 @@ export default function PayLoanQuotaModal({
 
           {existingPaid > 0 && (
             <div className="flex justify-between items-baseline text-xs text-[#248A3D] dark:text-[#34C759]">
-              <span>Ya abonado a esta cuota:</span>
+              <span>{t('modal_pay_quota_paid_label')}</span>
               <span className="font-semibold tabular-nums">
                 - {currencySymbol}{existingPaid.toLocaleString('en-US', { minimumFractionDigits: 2 })}
               </span>
@@ -140,7 +143,7 @@ export default function PayLoanQuotaModal({
           )}
 
           <div className="flex justify-between items-baseline text-sm pt-1 border-t border-black/[0.06] dark:border-white/10">
-            <span className="font-medium text-[#1D1D1F] dark:text-white">Resta por pagar de cuota:</span>
+            <span className="font-medium text-[#1D1D1F] dark:text-white">{t('modal_pay_quota_rem_label')}</span>
             <span className="font-bold text-[#AF52DE] dark:text-purple-300 tabular-nums">
               {currencySymbol}{remainingOnQuota.toLocaleString('en-US', { minimumFractionDigits: 2 })}
             </span>
@@ -148,10 +151,10 @@ export default function PayLoanQuotaModal({
 
           <div className="grid grid-cols-2 gap-2 text-[11px] text-[#86868B] pt-1">
             <div>
-              Capital cuota: {currencySymbol}{(quota.principalAmount || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+              {t('modal_pay_quota_prin_label')} {currencySymbol}{(quota.principalAmount || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
             </div>
             <div className="text-right">
-              Interés cuota: {currencySymbol}{(quota.interestAmount || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+              {t('modal_pay_quota_int_label')} {currencySymbol}{(quota.interestAmount || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
             </div>
           </div>
         </div>
@@ -160,14 +163,14 @@ export default function PayLoanQuotaModal({
           {/* Amount Input */}
           <div>
             <div className="flex justify-between items-center mb-1">
-              <label className="text-[11px] font-medium text-[#86868B]">Monto a Pagar ({currencySymbol}) *</label>
+              <label className="text-[11px] font-medium text-[#86868B]">{t('modal_pay_quota_amt_input', { currency: currencySymbol })}</label>
               <div className="flex gap-1.5">
                 <button
                   type="button"
                   onClick={() => setAmountStr(remainingOnQuota.toFixed(2))}
                   className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#AF52DE]/15 hover:bg-[#AF52DE]/25 text-[#8944AB] dark:text-purple-300 transition"
                 >
-                  Total Restante
+                  {t('modal_pay_quota_full_rem')}
                 </button>
                 {remainingOnQuota > 10 && (
                   <button
@@ -184,7 +187,7 @@ export default function PayLoanQuotaModal({
                     onClick={() => setAmountStr(remainingInterestDue.toFixed(2))}
                     className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-black/5 hover:bg-black/10 dark:bg-white/10 dark:hover:bg-white/20 text-[#1D1D1F] dark:text-zinc-200 transition"
                   >
-                    Solo Interés
+                    {t('modal_pay_quota_interest_only')}
                   </button>
                 )}
               </div>
@@ -209,7 +212,7 @@ export default function PayLoanQuotaModal({
           {/* Account Source Selector */}
           <div>
             <label className="text-[11px] font-medium text-[#86868B] block mb-1">
-              Pagar desde Cuenta (Origen) *
+              {t('modal_pay_quota_from_source')}
             </label>
             <select
               value={sourceBudgetId}
@@ -218,11 +221,11 @@ export default function PayLoanQuotaModal({
             >
               {liquidAccounts.map(b => (
                 <option key={b.id} value={b.id} className="bg-white dark:bg-[#1C1C1E]">
-                  {b.name || b.category} (Saldo: {currencySymbol}{(b.accountBalance || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })})
+                  {b.name || b.category} {t('modal_pay_quota_bal_tag', { amount: `${currencySymbol}${(b.accountBalance || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}` })}
                 </option>
               ))}
               <option value="external" className="bg-white dark:bg-[#1C1C1E]">
-                💵 Efectivo / Cuenta Externa (Sin debitar de mis cuentas bancarias registradas)
+                {t('modal_pay_quota_external_opt')}
               </option>
             </select>
           </div>
@@ -231,13 +234,13 @@ export default function PayLoanQuotaModal({
           <div className="grid grid-cols-2 gap-3">
             <div>
               <div className="flex justify-between items-center mb-1">
-                <label className="text-[11px] font-medium text-[#86868B]">Fecha de Pago</label>
+                <label className="text-[11px] font-medium text-[#86868B]">{t('modal_pay_quota_date_label')}</label>
                 <button
                   type="button"
                   onClick={() => setDate(getTodayIsoLocal())}
                   className="text-[10px] text-[#0071E3] hover:underline"
                 >
-                  Hoy
+                  {t('modal_pay_quota_today')}
                 </button>
               </div>
               <input
@@ -250,11 +253,11 @@ export default function PayLoanQuotaModal({
             </div>
 
             <div>
-              <label className="text-[11px] font-medium text-[#86868B] block mb-1">Notas / Referencia</label>
+              <label className="text-[11px] font-medium text-[#86868B] block mb-1">{t('modal_pay_quota_notes_ref')}</label>
               <input
                 type="text"
                 maxLength={500}
-                placeholder="e.g. Ref #123456"
+                placeholder={t('modal_pay_quota_notes_ph_short')}
                 value={notes}
                 onChange={e => setNotes(e.target.value)}
                 className="w-full bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/10 rounded-xl px-3 py-2 text-xs text-[#1D1D1F] dark:text-white focus:outline-none focus:border-[#AF52DE]"
@@ -270,14 +273,14 @@ export default function PayLoanQuotaModal({
                   <>
                     <CheckCircle2 className="w-4 h-4 text-[#34C759] shrink-0" />
                     <span className="text-[#248A3D] dark:text-[#34C759]">
-                      Esta cuota quedará completamente SALDADA (100%).
+                      {t('modal_pay_quota_settled_100')}
                     </span>
                   </>
                 ) : (
                   <>
                     <AlertCircle className="w-4 h-4 text-[#AF52DE] shrink-0" />
                     <span>
-                      Abono parcial: quedará pendiente {currencySymbol}{newQuotaRemaining.toLocaleString('en-US', { minimumFractionDigits: 2 })} en esta cuota.
+                      {t('modal_pay_quota_partial_warn', { amount: `${currencySymbol}${newQuotaRemaining.toLocaleString('en-US', { minimumFractionDigits: 2 })}` })}
                     </span>
                   </>
                 )}
@@ -285,24 +288,30 @@ export default function PayLoanQuotaModal({
 
               {excessOverQuota > 0 && (
                 <div className="text-[11px] text-[#248A3D] dark:text-[#34C759]">
-                  • El monto ingresado excede la cuota por {currencySymbol}{excessOverQuota.toLocaleString('en-US', { minimumFractionDigits: 2 })}; el excedente se aplicará como abono a capital del préstamo.
+                  • {t('modal_pay_quota_excess_warn', { amount: `${currencySymbol}${excessOverQuota.toLocaleString('en-US', { minimumFractionDigits: 2 })}` })}
                 </div>
               )}
 
               <div className="text-[11px] text-[#6E6E73] dark:text-zinc-300 pt-1 border-t border-[#AF52DE]/20 flex justify-between">
-                <span>Distribución estimada:</span>
+                <span>{t('modal_pay_quota_est_split')}</span>
                 <span className="tabular-nums">
-                  Interés: {currencySymbol}{interestPortion.toLocaleString('en-US', { minimumFractionDigits: 2 })} • Capital: {currencySymbol}{principalPortion.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                  {t('modal_pay_quota_split_info', {
+                    interest: `${currencySymbol}${interestPortion.toLocaleString('en-US', { minimumFractionDigits: 2 })}`,
+                    principal: `${currencySymbol}${principalPortion.toLocaleString('en-US', { minimumFractionDigits: 2 })}`
+                  })}
                 </span>
               </div>
 
               {selectedSourceAcc ? (
                 <div className="text-[11px] text-[#0071E3] dark:text-blue-300 pt-0.5">
-                  • Se debitarán {currencySymbol}{enteredAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })} de {selectedSourceAcc.name || selectedSourceAcc.category}.
+                  • {t('modal_pay_quota_debit_info', {
+                    amount: `${currencySymbol}${enteredAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })}`,
+                    account: selectedSourceAcc.name || selectedSourceAcc.category
+                  })}
                 </div>
               ) : (
                 <div className="text-[11px] text-[#86868B] dark:text-zinc-400 pt-0.5">
-                  • No se debitará de ninguna cuenta bancaria registrada (pago externo).
+                  {t('modal_pay_quota_ext_info')}
                 </div>
               )}
             </div>
@@ -315,7 +324,7 @@ export default function PayLoanQuotaModal({
               onClick={onClose}
               className="flex-1 bg-[#F2F2F7] hover:bg-[#E5E5EA] dark:bg-[#2C2C2E] dark:hover:bg-white/15 text-[#1D1D1F] dark:text-white py-2.5 rounded-full text-xs font-semibold transition"
             >
-              Cancelar
+              {t('common_cancel')}
             </button>
             <button
               type="submit"
@@ -323,8 +332,10 @@ export default function PayLoanQuotaModal({
               className="flex-1 bg-[#AF52DE] hover:bg-purple-600 disabled:opacity-50 text-white py-2.5 rounded-full text-xs font-semibold transition tabular-nums"
             >
               {isSubmitting
-                ? 'Procesando...'
-                : `Confirmar Pago (${currencySymbol}${enteredAmount > 0 ? enteredAmount.toLocaleString('en-US', { minimumFractionDigits: 2 }) : '0.00'})`}
+                ? t('modal_pay_quota_processing')
+                : t('modal_pay_quota_confirm', {
+                    amount: `${currencySymbol}${enteredAmount > 0 ? enteredAmount.toLocaleString('en-US', { minimumFractionDigits: 2 }) : '0.00'}`
+                  })}
             </button>
           </div>
         </form>

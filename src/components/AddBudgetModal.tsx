@@ -17,6 +17,8 @@ import {
   isValidEmailAddress,
   dedupeEmails
 } from '../utils/financeMath';
+import { useTranslation } from '../i18n/LanguageContext';
+import { getLocale } from '../i18n/translations';
 
 interface AddBudgetModalProps {
   isOpen: boolean;
@@ -65,6 +67,7 @@ export default function AddBudgetModal({
   currentUserEmail = '',
   onSave
 }: AddBudgetModalProps) {
+  const { t, tCat, language } = useTranslation();
   const [accountType, setAccountType] = useState<'standard' | 'credit_card' | 'loan' | 'bank_account' | 'debit_account'>('standard');
   const [category, setCategory] = useState(availableCategories[0] || 'Groceries');
   const [description, setDescription] = useState('');
@@ -110,19 +113,19 @@ export default function AddBudgetModal({
     setShareEmailError(null);
     if (!clean) return;
     if (!isValidEmailAddress(clean)) {
-      setShareEmailError('Enter a valid email address.');
+      setShareEmailError(t('bud_modal_share_err_invalid'));
       return;
     }
     if (myEmail && clean === myEmail) {
-      setShareEmailError('You are already the owner of this account.');
+      setShareEmailError(t('bud_modal_share_err_owner'));
       return;
     }
     if (sharedWithEmails.includes(clean)) {
-      setShareEmailError('This email is already added.');
+      setShareEmailError(t('bud_modal_share_err_dup'));
       return;
     }
     if (sharedWithEmails.length >= 15) {
-      setShareEmailError('Maximum 15 collaborators per shared account.');
+      setShareEmailError(t('bud_modal_share_err_max'));
       return;
     }
     setSharedWithEmails(prev => dedupeEmails([...prev, clean], 15));
@@ -304,7 +307,7 @@ export default function AddBudgetModal({
     <div className="fixed inset-0 bg-black/40 dark:bg-black/75 backdrop-blur-md flex items-center justify-center z-50 p-4">
       <div className="bg-white dark:bg-[#1C1C1E] border border-black/[0.06] dark:border-white/10 rounded-3xl p-6 w-full max-w-lg space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto text-[#1D1D1F] dark:text-[#F5F5F7]">
         <div className="flex justify-between items-center">
-          <h3 className="text-lg font-bold tracking-tight text-[#1D1D1F] dark:text-white">Create Budget / Account</h3>
+          <h3 className="text-lg font-bold tracking-tight text-[#1D1D1F] dark:text-white">{t('bud_modal_create_title')}</h3>
           <button
             type="button"
             onClick={onClose}
@@ -317,7 +320,7 @@ export default function AddBudgetModal({
         <form onSubmit={handleSubmit} className="space-y-3.5">
           {/* Account Type Switcher */}
           <div>
-            <label className="text-[11px] font-medium text-[#86868B] block mb-1.5">Account / Budget Type</label>
+            <label className="text-[11px] font-medium text-[#86868B] block mb-1.5">{t('bud_modal_type_label')}</label>
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
               <button
                 type="button"
@@ -328,7 +331,7 @@ export default function AddBudgetModal({
                     : 'bg-[#F2F2F7] dark:bg-[#2C2C2E] text-[#86868B] dark:text-zinc-400 border-black/[0.04] dark:border-white/5 hover:text-[#1D1D1F] dark:hover:text-white'
                 }`}
               >
-                <Wallet className="w-3.5 h-3.5 shrink-0" /> Standard
+                <Wallet className="w-3.5 h-3.5 shrink-0" /> {t('bud_modal_type_standard')}
               </button>
               <button
                 type="button"
@@ -339,7 +342,7 @@ export default function AddBudgetModal({
                     : 'bg-[#F2F2F7] dark:bg-[#2C2C2E] text-[#86868B] dark:text-zinc-400 border-black/[0.04] dark:border-white/5 hover:text-[#1D1D1F] dark:hover:text-white'
                 }`}
               >
-                <Building2 className="w-3.5 h-3.5 shrink-0" /> Bank
+                <Building2 className="w-3.5 h-3.5 shrink-0" /> {t('bud_modal_type_bank')}
               </button>
               <button
                 type="button"
@@ -350,7 +353,7 @@ export default function AddBudgetModal({
                     : 'bg-[#F2F2F7] dark:bg-[#2C2C2E] text-[#86868B] dark:text-zinc-400 border-black/[0.04] dark:border-white/5 hover:text-[#1D1D1F] dark:hover:text-white'
                 }`}
               >
-                <Wallet className="w-3.5 h-3.5 shrink-0" /> Debit
+                <Wallet className="w-3.5 h-3.5 shrink-0" /> {t('bud_modal_type_debit')}
               </button>
               <button
                 type="button"
@@ -361,7 +364,7 @@ export default function AddBudgetModal({
                     : 'bg-[#F2F2F7] dark:bg-[#2C2C2E] text-[#86868B] dark:text-zinc-400 border-black/[0.04] dark:border-white/5 hover:text-[#1D1D1F] dark:hover:text-white'
                 }`}
               >
-                <CreditCard className="w-3.5 h-3.5 shrink-0" /> Credit
+                <CreditCard className="w-3.5 h-3.5 shrink-0" /> {t('bud_modal_type_credit')}
               </button>
               <button
                 type="button"
@@ -372,25 +375,25 @@ export default function AddBudgetModal({
                     : 'bg-[#F2F2F7] dark:bg-[#2C2C2E] text-[#86868B] dark:text-zinc-400 border-black/[0.04] dark:border-white/5 hover:text-[#1D1D1F] dark:hover:text-white'
                 }`}
               >
-                <Landmark className="w-3.5 h-3.5 shrink-0" /> Loan
+                <Landmark className="w-3.5 h-3.5 shrink-0" /> {t('bud_modal_type_loan')}
               </button>
             </div>
           </div>
 
           {/* Budget Name / Category */}
           <div>
-            <label className="text-[11px] font-medium text-[#86868B] block mb-1">Budget Name / Category *</label>
+            <label className="text-[11px] font-medium text-[#86868B] block mb-1">{t('bud_modal_name_label')}</label>
             <input
               type="text"
               required
               maxLength={50}
-              placeholder="e.g. Prestamo Banreservas, Visa Popular, Groceries..."
+              placeholder={t('bud_modal_name_placeholder')}
               value={category}
               onChange={e => setCategory(e.target.value)}
               className="w-full bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/10 rounded-xl px-3 py-2 text-xs text-[#1D1D1F] dark:text-white placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3]"
             />
             <div className="flex items-center gap-1.5 overflow-x-auto py-1.5 scrollbar-thin">
-              <span className="text-[10px] text-[#86868B] shrink-0">Quick pick:</span>
+              <span className="text-[10px] text-[#86868B] shrink-0">{t('bud_modal_quick_pick')}</span>
               {availableCategories.slice(0, 8).map(c => (
                 <button
                   key={c}
@@ -402,7 +405,7 @@ export default function AddBudgetModal({
                       : 'bg-[#F2F2F7] dark:bg-[#2C2C2E] text-[#1D1D1F] dark:text-zinc-300 hover:bg-[#E5E5EA] dark:hover:bg-white/15'
                   }`}
                 >
-                  {c}
+                  {tCat(c)}
                 </button>
               ))}
             </div>
@@ -410,11 +413,11 @@ export default function AddBudgetModal({
 
           {/* Description */}
           <div>
-            <label className="text-[11px] font-medium text-[#86868B] block mb-1">Description (Optional)</label>
+            <label className="text-[11px] font-medium text-[#86868B] block mb-1">{t('bud_modal_desc_label')}</label>
             <textarea
               rows={2}
               maxLength={500}
-              placeholder="Describe what belongs to this budget, due dates, terms..."
+              placeholder={t('bud_modal_desc_placeholder')}
               value={description}
               onChange={e => setDescription(e.target.value)}
               className="w-full bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/10 rounded-xl px-3 py-2 text-xs text-[#1D1D1F] dark:text-white placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3]"
@@ -431,11 +434,11 @@ export default function AddBudgetModal({
               <div className="space-y-3">
                 <div className="bg-[#F5F5F7] dark:bg-[#2C2C2E]/60 border border-black/[0.04] dark:border-white/5 p-3.5 rounded-2xl space-y-3">
                   <div className="text-xs font-semibold text-[#B25000] dark:text-amber-400 flex items-center gap-1.5">
-                    <CreditCard className="w-3.5 h-3.5" /> Credit Card Terms
+                    <CreditCard className="w-3.5 h-3.5" /> {t('bud_modal_cc_terms')}
                   </div>
                   <div className="grid grid-cols-3 gap-2.5">
                     <div>
-                      <label className="text-[11px] text-[#86868B] block mb-1">Credit Limit ({currencySymbol}) *</label>
+                      <label className="text-[11px] text-[#86868B] block mb-1">{t('bud_modal_cc_limit', { currency: currencySymbol })}</label>
                       <input
                         type="number"
                         required
@@ -448,24 +451,24 @@ export default function AddBudgetModal({
                       />
                     </div>
                     <div>
-                      <label className="text-[11px] text-[#86868B] block mb-1">Overdraft %</label>
+                      <label className="text-[11px] text-[#86868B] block mb-1">{t('bud_modal_cc_overdraft_pct')}</label>
                       <input
                         type="number"
                         step="0.01"
                         min="0"
-                        placeholder="e.g. 10"
+                        placeholder={t('bud_modal_overdraft_ph')}
                         value={overdraftPercentage}
                         onChange={e => setOverdraftPercentage(e.target.value)}
                         className="w-full bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-amber-500"
                       />
                     </div>
                     <div>
-                      <label className="text-[11px] text-[#86868B] block mb-1">APR (%)</label>
+                      <label className="text-[11px] text-[#86868B] block mb-1">{t('bud_modal_cc_apr')}</label>
                       <input
                         type="number"
                         step="0.01"
                         min="0"
-                        placeholder="e.g. 24.9"
+                        placeholder={t('bud_modal_apr_ph')}
                         value={apr}
                         onChange={e => setApr(e.target.value)}
                         className="w-full bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-amber-500"
@@ -477,7 +480,7 @@ export default function AddBudgetModal({
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <div>
                         <label className="text-[11px] text-[#86868B] block mb-1">
-                          Balance Inicial No Pagado de Ciclos Anteriores ({currencySymbol}, opcional)
+                          {t('bud_modal_cc_initial_unpaid', { currency: currencySymbol })}
                         </label>
                         <input
                           type="number"
@@ -491,7 +494,7 @@ export default function AddBudgetModal({
                       </div>
                       <div>
                         <label className="text-[11px] text-[#86868B] block mb-1">
-                          Fecha del ajuste inicial (opcional)
+                          {t('bud_modal_cc_initial_date')}
                         </label>
                         <input
                           type="date"
@@ -503,7 +506,7 @@ export default function AddBudgetModal({
                     </div>
                     <div>
                       <label className="text-[11px] text-[#86868B] block mb-1">
-                        Balance Usado en esa Fecha / Actual ({currencySymbol}, opcional — si difiere del inicial)
+                        {t('bud_modal_cc_used_at_date', { currency: currencySymbol })}
                       </label>
                       <input
                         type="number"
@@ -516,30 +519,30 @@ export default function AddBudgetModal({
                       />
                     </div>
                     <p className="text-[10px] text-[#86868B] leading-snug">
-                      Se inicia directamente con estos números; movimientos con fecha anterior no inflarán ni se sumarán/restarán a este balance.
+                      {t('bud_modal_cc_anchor_add_hint')}
                     </p>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2.5 pt-1">
                     <div>
-                      <label className="text-[11px] text-[#86868B] block mb-1">Día de Corte (Cutoff Day 1–31)</label>
+                      <label className="text-[11px] text-[#86868B] block mb-1">{t('bud_modal_cc_cutoff_day')}</label>
                       <input
                         type="number"
                         min={1}
                         max={31}
-                        placeholder="Ej. 15"
+                        placeholder={t('bud_modal_cc_cutoff_placeholder')}
                         value={cutoffDate}
                         onChange={e => setCutoffDate(e.target.value)}
                         className="w-full bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white placeholder:text-[#86868B] tabular-nums focus:outline-none focus:border-amber-500"
                       />
                     </div>
                     <div>
-                      <label className="text-[11px] text-[#86868B] block mb-1">Día de Pago (Due Day 1–31)</label>
+                      <label className="text-[11px] text-[#86868B] block mb-1">{t('bud_modal_cc_due_day')}</label>
                       <input
                         type="number"
                         min={1}
                         max={31}
-                        placeholder="Ej. 5"
+                        placeholder={t('bud_modal_cc_due_placeholder')}
                         value={dueDate}
                         onChange={e => setDueDate(e.target.value)}
                         className="w-full bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white placeholder:text-[#86868B] tabular-nums focus:outline-none focus:border-amber-500"
@@ -551,15 +554,15 @@ export default function AddBudgetModal({
                     const dDay = parseDayOfMonth(dueDate);
                     if (!cDay) return null;
                     const activeKey = getActiveCreditCardCycleKey(cDay);
-                    const preview = getCreditCardCycleForMonth(cDay, dDay, activeKey);
+                    const preview = getCreditCardCycleForMonth(cDay, dDay, activeKey, new Date(), language);
                     return (
                       <div className="bg-white dark:bg-[#1C1C1E] border border-black/[0.06] dark:border-white/10 rounded-xl px-3 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2 tabular-nums">
                         <span className="text-[#86868B]">
-                          Ciclo actual: <strong className="text-[#1D1D1F] dark:text-white">{preview.periodLabel}</strong>
+                          {t('bud_modal_cc_preview_cycle')} <strong className="text-[#1D1D1F] dark:text-white">{preview.periodLabel}</strong>
                         </span>
                         <span className="text-[#B25000] dark:text-amber-300 font-medium">
-                          Corte: {formatShortIsoDate(preview.cutoffDate)}
-                          {preview.dueDate ? ` • Pago: ${formatShortIsoDate(preview.dueDate)}` : ''}
+                          {t('bud_modal_cc_preview_cutoff', { date: formatShortIsoDate(preview.cutoffDate, language) })}
+                          {preview.dueDate ? t('bud_modal_cc_preview_due', { date: formatShortIsoDate(preview.dueDate, language) }) : ''}
                         </span>
                       </div>
                     );
@@ -569,32 +572,32 @@ export default function AddBudgetModal({
                   <div className="pt-2 border-t border-black/[0.06] dark:border-white/10 space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] font-semibold text-[#1D1D1F] dark:text-white">
-                        Tope Personal por Ciclo (Soft Cap)
+                        {t('bud_modal_cc_softcap_title')}
                       </span>
                       <span className="text-[10px] text-[#86868B]">
-                        Alerta Ámbar 75% / Rojo 90%
+                        {t('bud_modal_cc_softcap_badge')}
                       </span>
                     </div>
                     <div className="grid grid-cols-2 gap-2.5">
                       <div>
-                        <label className="text-[10px] text-[#86868B] block mb-1">Tope Máximo ({currencySymbol})</label>
+                        <label className="text-[10px] text-[#86868B] block mb-1">{t('bud_modal_cc_softcap_max', { currency: currencySymbol })}</label>
                         <input
                           type="number"
                           step="0.01"
                           min="0"
-                          placeholder="Ej. 25000"
+                          placeholder={t('bud_modal_softcap_max_ph')}
                           value={softCap}
                           onChange={e => setSoftCap(e.target.value)}
                           className="w-full bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-[#0071E3]"
                         />
                       </div>
                       <div>
-                        <label className="text-[10px] text-[#86868B] block mb-1">Tope Ref. US$ (Opcional)</label>
+                        <label className="text-[10px] text-[#86868B] block mb-1">{t('bud_modal_cc_softcap_usd')}</label>
                         <input
                           type="number"
                           step="0.01"
                           min="0"
-                          placeholder="Ej. 150"
+                          placeholder={t('bud_modal_softcap_usd_ph')}
                           value={softCapUsd}
                           onChange={e => setSoftCapUsd(e.target.value)}
                           className="w-full bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-[#0071E3]"
@@ -607,14 +610,14 @@ export default function AddBudgetModal({
                   <div className="pt-2 border-t border-black/[0.06] dark:border-white/10 space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] font-semibold text-[#1D1D1F] dark:text-white">
-                        Cuotas / Diferidos (Extracrédito o 0% Interés)
+                        {t('bud_modal_cc_inst_title')}
                       </span>
-                      <span className="text-[10px] text-[#86868B]">Descuenta disponible</span>
+                      <span className="text-[10px] text-[#86868B]">{t('bud_modal_cc_inst_badge')}</span>
                     </div>
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                       <input
                         type="text"
-                        placeholder="Compra (ej. Laptop)"
+                        placeholder={t('bud_modal_cc_inst_name_ph')}
                         value={instTitle}
                         onChange={e => setInstTitle(e.target.value)}
                         className="col-span-2 sm:col-span-2 bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-[11px] text-[#1D1D1F] dark:text-white placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3]"
@@ -623,7 +626,7 @@ export default function AddBudgetModal({
                         type="number"
                         step="0.01"
                         min="0"
-                        placeholder={`Total (${currencySymbol})`}
+                        placeholder={t('bud_modal_cc_inst_total_ph', { currency: currencySymbol })}
                         value={instTotalAmount}
                         onChange={e => setInstTotalAmount(e.target.value)}
                         className="bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2 py-1.5 text-[11px] text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-[#0071E3]"
@@ -633,19 +636,19 @@ export default function AddBudgetModal({
                           type="number"
                           min="1"
                           max="120"
-                          placeholder="Meses"
+                          placeholder={t('bud_modal_cc_inst_months_ph')}
                           value={instTermMonths}
                           onChange={e => setInstTermMonths(e.target.value)}
-                          title="Plazo en meses"
+                          title={t('bud_modal_cc_inst_months_title')}
                           className="w-1/2 bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-xl px-1.5 py-1.5 text-[11px] text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-[#0071E3]"
                         />
                         <input
                           type="number"
                           min="0"
-                          placeholder="Pag."
+                          placeholder={t('bud_modal_cc_inst_paid_ph')}
                           value={instMonthsPaid}
                           onChange={e => setInstMonthsPaid(e.target.value)}
-                          title="Cuotas ya pagadas"
+                          title={t('bud_modal_cc_inst_paid_title')}
                           className="w-1/2 bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-xl px-1.5 py-1.5 text-[11px] text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-[#0071E3]"
                         />
                       </div>
@@ -655,7 +658,7 @@ export default function AddBudgetModal({
                         type="number"
                         min="1"
                         max="31"
-                        placeholder="Día de cobro mensual (opc.)"
+                        placeholder={t('bud_modal_cc_inst_day_ph')}
                         value={instChargeDay}
                         onChange={e => setInstChargeDay(e.target.value)}
                         className="w-44 bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1 text-[11px] text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-[#0071E3]"
@@ -665,7 +668,7 @@ export default function AddBudgetModal({
                         onClick={handleAddInstallment}
                         className="bg-[#0071E3] hover:bg-[#0077ED] text-white px-3 py-1 rounded-full text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
                       >
-                        <Plus className="w-3 h-3" /> Agregar Cuota
+                        <Plus className="w-3 h-3" /> {t('bud_modal_cc_inst_add_btn')}
                       </button>
                     </div>
                     {installments.length > 0 && (
@@ -677,7 +680,7 @@ export default function AddBudgetModal({
                             </span>
                             <div className="flex items-center gap-2 shrink-0">
                               <span className="font-semibold text-[#1D1D1F] dark:text-white">
-                                {currencySymbol}{inst.monthlyQuota.toLocaleString('en-US', { minimumFractionDigits: 2 })}/mes
+                                {currencySymbol}{inst.monthlyQuota.toLocaleString(getLocale(language), { minimumFractionDigits: 2 })}{t('bud_modal_cc_inst_per_month')}
                               </span>
                               <button
                                 type="button"
@@ -696,13 +699,13 @@ export default function AddBudgetModal({
 
                 <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl p-3 flex items-center justify-between text-xs">
                   <div>
-                    <span className="text-[#B25000] dark:text-amber-300 font-semibold block">Calculated Monthly Limit</span>
+                    <span className="text-[#B25000] dark:text-amber-300 font-semibold block">{t('bud_modal_cc_calc_limit')}</span>
                     <span className="text-[10px] text-[#B25000]/80 dark:text-amber-400/80 tabular-nums">
-                      Credit Limit ({currencySymbol}{cc.baseCreditLimit.toLocaleString()}) + {cc.overdraftPct}% Overdraft
+                      {t('bud_modal_cc_calc_limit_sub', { limit: `${currencySymbol}${cc.baseCreditLimit.toLocaleString(getLocale(language))}`, pct: cc.overdraftPct })}
                     </span>
                   </div>
                   <span className="text-base font-bold text-[#1D1D1F] dark:text-white tabular-nums">
-                    {currencySymbol}{cc.monthlyLimit.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                    {currencySymbol}{cc.monthlyLimit.toLocaleString(getLocale(language), { minimumFractionDigits: 2 })}
                   </span>
                 </div>
               </div>
@@ -731,7 +734,7 @@ export default function AddBudgetModal({
                 <div className="bg-[#F5F5F7] dark:bg-[#2C2C2E]/60 border border-black/[0.04] dark:border-white/5 p-3.5 rounded-2xl space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold text-[#8944AB] dark:text-purple-400 flex items-center gap-1.5">
-                      <Landmark className="w-3.5 h-3.5" /> Loan Terms & Quotas
+                      <Landmark className="w-3.5 h-3.5" /> {t('bud_modal_loan_title')}
                     </span>
                     {principal > 0 && (
                       <button
@@ -739,14 +742,14 @@ export default function AddBudgetModal({
                         onClick={() => setLoanQuotas(previewSchedule.quotas)}
                         className="text-[10px] bg-purple-500/15 hover:bg-purple-500/25 text-[#8944AB] dark:text-purple-300 border border-purple-500/30 px-2.5 py-1 rounded-full transition"
                       >
-                        Generate {term} Quotas
+                        {t('bud_modal_loan_generate', { term })}
                       </button>
                     )}
                   </div>
 
                   <div className="grid grid-cols-2 gap-2">
                     <div>
-                      <label className="text-[10px] text-[#86868B] block mb-1">Rate Period</label>
+                      <label className="text-[10px] text-[#86868B] block mb-1">{t('bud_modal_loan_rate_period')}</label>
                       <div className="grid grid-cols-2 gap-1.5">
                         <button
                           type="button"
@@ -760,7 +763,7 @@ export default function AddBudgetModal({
                               : 'bg-white dark:bg-[#1C1C1E] text-[#86868B] dark:text-zinc-400 border-black/[0.08] dark:border-white/10 hover:text-[#1D1D1F] dark:hover:text-white'
                           }`}
                         >
-                          Annual (APR %)
+                          {t('bud_modal_loan_annual')}
                         </button>
                         <button
                           type="button"
@@ -774,12 +777,12 @@ export default function AddBudgetModal({
                               : 'bg-white dark:bg-[#1C1C1E] text-[#86868B] dark:text-zinc-400 border-black/[0.08] dark:border-white/10 hover:text-[#1D1D1F] dark:hover:text-white'
                           }`}
                         >
-                          Monthly (%)
+                          {t('bud_modal_loan_monthly')}
                         </button>
                       </div>
                     </div>
                     <div>
-                      <label className="text-[10px] text-[#86868B] block mb-1">Method</label>
+                      <label className="text-[10px] text-[#86868B] block mb-1">{t('bud_modal_loan_method')}</label>
                       <div className="grid grid-cols-2 gap-1.5">
                         <button
                           type="button"
@@ -793,7 +796,7 @@ export default function AddBudgetModal({
                               : 'bg-white dark:bg-[#1C1C1E] text-[#86868B] dark:text-zinc-400 border-black/[0.08] dark:border-white/10 hover:text-[#1D1D1F] dark:hover:text-white'
                           }`}
                         >
-                          Amortized
+                          {t('bud_modal_loan_amortized')}
                         </button>
                         <button
                           type="button"
@@ -807,7 +810,7 @@ export default function AddBudgetModal({
                               : 'bg-white dark:bg-[#1C1C1E] text-[#86868B] dark:text-zinc-400 border-black/[0.08] dark:border-white/10 hover:text-[#1D1D1F] dark:hover:text-white'
                           }`}
                         >
-                          Flat Interest
+                          {t('bud_modal_loan_flat')}
                         </button>
                       </div>
                     </div>
@@ -815,7 +818,7 @@ export default function AddBudgetModal({
 
                   <div className="grid grid-cols-2 gap-2.5">
                     <div>
-                      <label className="text-[11px] text-[#86868B] block mb-1">Principal ({currencySymbol}) *</label>
+                      <label className="text-[11px] text-[#86868B] block mb-1">{t('bud_modal_loan_principal', { currency: currencySymbol })}</label>
                       <input
                         type="number"
                         required
@@ -832,13 +835,13 @@ export default function AddBudgetModal({
                     </div>
                     <div>
                       <label className="text-[11px] text-[#86868B] block mb-1">
-                        {loanRatePeriod === 'monthly' ? 'Monthly Rate (%)' : 'Interest Rate (APR %)'}
+                        {loanRatePeriod === 'monthly' ? t('bud_modal_loan_rate_monthly') : t('bud_modal_loan_rate_annual')}
                       </label>
                       <input
                         type="number"
                         step="0.01"
                         min="0"
-                        placeholder={loanRatePeriod === 'monthly' ? 'e.g. 1.5' : 'e.g. 18'}
+                        placeholder={loanRatePeriod === 'monthly' ? t('bud_modal_loan_rate_monthly_ph') : t('bud_modal_loan_rate_annual_ph')}
                         value={apr}
                         onChange={e => {
                           setApr(e.target.value);
@@ -848,7 +851,7 @@ export default function AddBudgetModal({
                       />
                     </div>
                     <div>
-                      <label className="text-[11px] text-[#86868B] block mb-1">Term (Months)</label>
+                      <label className="text-[11px] text-[#86868B] block mb-1">{t('bud_modal_loan_term')}</label>
                       <input
                         type="number"
                         min="1"
@@ -862,7 +865,7 @@ export default function AddBudgetModal({
                       />
                     </div>
                     <div>
-                      <label className="text-[11px] text-[#86868B] block mb-1">Start / Due Date</label>
+                      <label className="text-[11px] text-[#86868B] block mb-1">{t('bud_modal_loan_start')}</label>
                       <input
                         type="date"
                         value={loanStartDate}
@@ -878,7 +881,7 @@ export default function AddBudgetModal({
                   {displayQuotas.length > 0 && (
                     <div className="space-y-1 max-h-32 overflow-y-auto pr-1 pt-1 border-t border-black/[0.06] dark:border-white/10">
                       <span className="text-[10px] text-[#86868B] block mb-1">
-                        Monthly Quotas Preview ({displayQuotas.length} quotas):
+                        {t('bud_modal_loan_quotas_preview', { count: displayQuotas.length })}
                       </span>
                       {displayQuotas.slice(0, 10).map(q => (
                         <div key={q.id} className="flex items-center justify-between text-[11px] bg-white dark:bg-[#1C1C1E] px-2.5 py-1 rounded-lg tabular-nums">
@@ -893,13 +896,13 @@ export default function AddBudgetModal({
                 {principal > 0 && (
                   <div className="bg-purple-500/10 border border-purple-500/30 rounded-2xl p-3 flex items-center justify-between text-xs">
                     <div>
-                      <span className="text-[#8944AB] dark:text-purple-300 font-semibold block">Monthly Quota Payment</span>
+                      <span className="text-[#8944AB] dark:text-purple-300 font-semibold block">{t('bud_modal_loan_monthly_payment')}</span>
                       <span className="text-[10px] text-[#8944AB]/80 dark:text-purple-300/80 tabular-nums">
-                        Total Interest: {currencySymbol}{previewSchedule.totalInterest.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                        {t('bud_modal_loan_total_interest', { amount: `${currencySymbol}${previewSchedule.totalInterest.toLocaleString(getLocale(language), { minimumFractionDigits: 2 })}` })}
                       </span>
                     </div>
                     <span className="text-base font-bold text-[#1D1D1F] dark:text-white tabular-nums">
-                      {currencySymbol}{(customQuota > 0 ? customQuota : previewSchedule.monthlyQuota).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                      {currencySymbol}{(customQuota > 0 ? customQuota : previewSchedule.monthlyQuota).toLocaleString(getLocale(language), { minimumFractionDigits: 2 })}
                     </span>
                   </div>
                 )}
@@ -912,11 +915,11 @@ export default function AddBudgetModal({
             <div className="bg-[#F5F5F7] dark:bg-[#2C2C2E]/60 border border-black/[0.04] dark:border-white/5 p-3.5 rounded-2xl space-y-3">
               <div className={`text-xs font-semibold flex items-center gap-1.5 ${accountType === 'bank_account' ? 'text-[#0071E3] dark:text-sky-400' : 'text-teal-700 dark:text-teal-400'}`}>
                 {accountType === 'bank_account' ? <Building2 className="w-3.5 h-3.5" /> : <Wallet className="w-3.5 h-3.5" />}
-                {accountType === 'bank_account' ? 'Bank Account Details' : 'Debit Account Details'}
+                {accountType === 'bank_account' ? t('bud_modal_bank_details') : t('bud_modal_debit_details')}
               </div>
               <div className={`grid grid-cols-1 ${accountType === 'bank_account' ? 'sm:grid-cols-3' : 'sm:grid-cols-2'} gap-2.5`}>
                 <div>
-                  <label className="text-[11px] text-[#86868B] block mb-1">Opening Balance ({currencySymbol})</label>
+                  <label className="text-[11px] text-[#86868B] block mb-1">{t('bud_modal_opening_bal', { currency: currencySymbol })}</label>
                   <input
                     type="number"
                     step="0.01"
@@ -927,12 +930,12 @@ export default function AddBudgetModal({
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] text-[#86868B] block mb-1">Monthly Spend Limit ({currencySymbol}, opt.)</label>
+                  <label className="text-[11px] text-[#86868B] block mb-1">{t('bud_modal_spend_limit', { currency: currencySymbol })}</label>
                   <input
                     type="number"
                     step="0.01"
                     min="0"
-                    placeholder="0 (No limit)"
+                    placeholder={t('bud_modal_spend_limit_ph')}
                     value={limit}
                     onChange={e => setLimit(e.target.value)}
                     className="w-full bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-[#0071E3]"
@@ -940,12 +943,12 @@ export default function AddBudgetModal({
                 </div>
                 {accountType === 'bank_account' && (
                   <div>
-                    <label className="text-[11px] text-[#86868B] block mb-1">Interest APY (%)</label>
+                    <label className="text-[11px] text-[#86868B] block mb-1">{t('bud_modal_apy')}</label>
                     <input
                       type="number"
                       step="0.01"
                       min="0"
-                      placeholder="e.g. 3.5"
+                      placeholder={t('bud_modal_apy_ph')}
                       value={apr}
                       onChange={e => setApr(e.target.value)}
                       className="w-full bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-[#0071E3]"
@@ -960,14 +963,14 @@ export default function AddBudgetModal({
           {accountType === 'standard' && (
             <div className="bg-[#F5F5F7] dark:bg-[#2C2C2E]/60 border border-black/[0.04] dark:border-white/5 p-3.5 rounded-2xl space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-[#1D1D1F] dark:text-white">Items Belonging to This Budget</span>
-                <span className="text-[10px] text-[#86868B]">Auto-calculates limit</span>
+                <span className="text-xs font-semibold text-[#1D1D1F] dark:text-white">{t('bud_modal_items_title')}</span>
+                <span className="text-[10px] text-[#86868B]">{t('bud_modal_items_auto')}</span>
               </div>
 
               <div className="flex gap-2">
                 <input
                   type="text"
-                  placeholder="e.g. Supermercado, Luz"
+                  placeholder={t('bud_modal_items_name_ph')}
                   value={itemName}
                   onChange={e => setItemName(e.target.value)}
                   className="flex-1 bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3]"
@@ -976,7 +979,7 @@ export default function AddBudgetModal({
                   type="number"
                   step="0.01"
                   min="0"
-                  placeholder={`Amount (${currencySymbol})`}
+                  placeholder={t('bud_modal_items_amt_ph', { currency: currencySymbol })}
                   value={itemAmount}
                   onChange={e => setItemAmount(e.target.value)}
                   className="w-28 bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-[#0071E3]"
@@ -986,7 +989,7 @@ export default function AddBudgetModal({
                   onClick={handleAddNewItem}
                   className="bg-[#34C759] hover:bg-emerald-500 text-white dark:text-black px-3 py-1.5 rounded-full text-xs font-semibold flex items-center gap-1 shrink-0"
                 >
-                  <Plus className="w-3.5 h-3.5" /> Add
+                  <Plus className="w-3.5 h-3.5" /> {t('common_add')}
                 </button>
               </div>
 
@@ -996,7 +999,7 @@ export default function AddBudgetModal({
                     <div key={item.id} className="flex items-center justify-between gap-2 bg-white dark:bg-[#1C1C1E] px-2.5 py-1.5 rounded-xl text-xs">
                       <span className="text-[#1D1D1F] dark:text-zinc-200 truncate flex-1">{item.name}</span>
                       <span className="text-[#1D1D1F] dark:text-white font-semibold shrink-0 tabular-nums">
-                        {currencySymbol}{Number(item.amount).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                        {currencySymbol}{Number(item.amount).toLocaleString(getLocale(language), { minimumFractionDigits: 2 })}
                       </span>
                       <button
                         type="button"
@@ -1011,7 +1014,7 @@ export default function AddBudgetModal({
               )}
 
               <div>
-                <label className="text-[11px] text-[#86868B] block mb-1">Other Extra Expenses ({currencySymbol})</label>
+                <label className="text-[11px] text-[#86868B] block mb-1">{t('bud_modal_extra_expenses', { currency: currencySymbol })}</label>
                 <input
                   type="number"
                   step="0.01"
@@ -1036,13 +1039,13 @@ export default function AddBudgetModal({
               return (
                 <div className="bg-[#34C759]/10 border border-[#34C759]/30 rounded-2xl p-3 flex items-center justify-between text-xs">
                   <div>
-                    <span className="text-[#248A3D] dark:text-[#34C759] font-semibold block">Calculated Monthly Limit</span>
+                    <span className="text-[#248A3D] dark:text-[#34C759] font-semibold block">{t('bud_modal_cc_calc_limit')}</span>
                     <span className="text-[10px] text-[#248A3D]/80 dark:text-emerald-400/80 tabular-nums">
-                      Items ({currencySymbol}{itemsSum.toLocaleString()}) + Extra ({currencySymbol}{extra.toLocaleString()})
+                      {t('bud_modal_items_summary', { items: `${currencySymbol}${itemsSum.toLocaleString(getLocale(language))}`, extra: `${currencySymbol}${extra.toLocaleString(getLocale(language))}` })}
                     </span>
                   </div>
                   <span className="text-base font-bold text-[#1D1D1F] dark:text-white tabular-nums">
-                    {currencySymbol}{totalCalculated.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                    {currencySymbol}{totalCalculated.toLocaleString(getLocale(language), { minimumFractionDigits: 2 })}
                   </span>
                 </div>
               );
@@ -1050,7 +1053,7 @@ export default function AddBudgetModal({
 
             return (
               <div>
-                <label className="text-[11px] font-medium text-[#86868B] block mb-1">Monthly Limit ({currencySymbol}) *</label>
+                <label className="text-[11px] font-medium text-[#86868B] block mb-1">{t('bud_modal_monthly_limit_req', { currency: currencySymbol })}</label>
                 <input
                   type="number"
                   required
@@ -1071,7 +1074,7 @@ export default function AddBudgetModal({
               <div className="flex items-center gap-1.5">
                 <Users className="w-3.5 h-3.5 text-[#0071E3] dark:text-[#B9CEE8]" />
                 <span className="text-xs font-semibold text-[#1D1D1F] dark:text-white">
-                  Share Account &amp; Transactions
+                  {t('bud_modal_share_title')}
                 </span>
               </div>
               <span className="text-[10px] text-[#86868B] tabular-nums">
@@ -1079,12 +1082,12 @@ export default function AddBudgetModal({
               </span>
             </div>
             <p className="text-[11px] text-[#6E6E73] dark:text-zinc-400 leading-snug">
-              Anyone listed below can view this account, see all linked transactions, and record or edit transactions on it.
+              {t('bud_modal_share_desc_add')}
             </p>
             <div className="flex gap-2">
               <input
                 type="email"
-                placeholder="collaborator@gmail.com"
+                placeholder={t('bud_modal_share_ph')}
                 value={shareEmailInput}
                 onChange={e => {
                   setShareEmailInput(e.target.value);
@@ -1103,7 +1106,7 @@ export default function AddBudgetModal({
                 onClick={handleAddShareEmail}
                 className="bg-[#0E0E11] hover:bg-black dark:bg-[#B9CEE8] dark:hover:bg-[#CADCF2] text-white dark:text-[#0E0E11] px-3 py-1.5 rounded-full text-xs font-semibold flex items-center gap-1 shrink-0 transition cursor-pointer"
               >
-                <Plus className="w-3.5 h-3.5" /> Add
+                <Plus className="w-3.5 h-3.5" /> {t('common_add')}
               </button>
             </div>
             {shareEmailError && (
@@ -1121,7 +1124,7 @@ export default function AddBudgetModal({
                       type="button"
                       onClick={() => setSharedWithEmails(prev => prev.filter(e => e !== email))}
                       className="text-[#86868B] hover:text-[#D70015] dark:hover:text-rose-400"
-                      title="Remove collaborator"
+                      title={t('bud_modal_share_remove_tip')}
                     >
                       <X className="w-3 h-3" />
                     </button>
@@ -1133,7 +1136,7 @@ export default function AddBudgetModal({
 
           {/* Bar Color */}
           <div>
-            <label className="text-[11px] font-medium text-[#86868B] block mb-1">Color Theme</label>
+            <label className="text-[11px] font-medium text-[#86868B] block mb-1">{t('bud_modal_color_theme')}</label>
             <div className="flex items-center gap-2">
               {colors.map(c => (
                 <button
@@ -1155,14 +1158,14 @@ export default function AddBudgetModal({
               onClick={onClose}
               className="flex-1 bg-[#F2F2F7] hover:bg-[#E5E5EA] dark:bg-[#2C2C2E] dark:hover:bg-white/15 text-[#1D1D1F] dark:text-white py-2.5 rounded-full text-xs font-semibold transition"
             >
-              Cancel
+              {t('common_cancel')}
             </button>
             <button
               type="submit"
               disabled={isSubmitting}
               className="flex-1 bg-[#0071E3] hover:bg-[#0077ED] disabled:opacity-50 text-white py-2.5 rounded-full text-xs font-semibold transition"
             >
-              {isSubmitting ? 'Saving...' : 'Save Budget'}
+              {isSubmitting ? t('common_saving') : t('bud_modal_save_btn')}
             </button>
           </div>
         </form>

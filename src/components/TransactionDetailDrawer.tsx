@@ -21,6 +21,7 @@ import {
   isDebtPaymentTransfer,
   isPureInternalTransfer
 } from '../utils/financeMath';
+import { useTranslation } from '../i18n/LanguageContext';
 
 interface TransactionDetailDrawerProps {
   tx: Transaction | null;
@@ -43,6 +44,7 @@ export default function TransactionDetailDrawer({
   fxRateUsdToDop = 60.5,
   onLinkTransfer
 }: TransactionDetailDrawerProps) {
+  const { t, tCat, language } = useTranslation();
   const [isConfirmingDelete, setIsConfirmingDelete] = React.useState(false);
 
   React.useEffect(() => {
@@ -64,11 +66,11 @@ export default function TransactionDetailDrawer({
   const isCardPay = Boolean(cardBudget && isCreditCardPaymentTx(tx, cardBudget));
   const cardCycleKey = cardBudget ? getCreditCardTransactionDisplayCycleKey(tx, cardBudget, cardCutoffDay) : null;
   const cardCycleInfo =
-    cardCutoffDay && cardCycleKey ? getCreditCardCycleForMonth(cardCutoffDay, cardDueDay, cardCycleKey) : null;
+    cardCutoffDay && cardCycleKey ? getCreditCardCycleForMonth(cardCutoffDay, cardDueDay, cardCycleKey, new Date(), language) : null;
   const isIncome = tx.type === 'income';
   const isDebtPay = isDebtPaymentTransfer(tx, budgets);
   const isPureTransfer = isPureInternalTransfer(tx, budgets);
-  const { displayTitle, displayNotes } = getCleanTransactionDisplay(tx, linkedBudget, transferToBudget);
+  const { displayTitle, displayNotes } = getCleanTransactionDisplay(tx, linkedBudget, transferToBudget, language);
 
   const fxRate = fxRateUsdToDop > 0 ? fxRateUsdToDop : 60.5;
   const isUSD = currencySymbol === '$' || currencySymbol === 'US$';
@@ -83,11 +85,13 @@ export default function TransactionDetailDrawer({
         <div className="p-6 border-b border-black/[0.06] dark:border-white/[0.08] flex items-center justify-between sticky top-0 bg-white/90 dark:bg-[#17171A]/95 backdrop-blur-md z-10">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="text-xs uppercase tracking-wider font-semibold text-[#86868B]">
-              Transaction Details
+              {t('drawer_title')}
             </span>
             {isDebtPay && (
               <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#FF3B30]/15 text-[#D70015] dark:text-[#FF453A] border border-[#FF3B30]/30">
-                {transferToBudget?.accountType === 'loan' || linkedBudget?.accountType === 'loan' ? 'Pago Préstamo (Gasto Real)' : 'Pago Tarjeta (Gasto Real)'}
+                {transferToBudget?.accountType === 'loan' || linkedBudget?.accountType === 'loan'
+                  ? t('drawer_loan_pay_badge')
+                  : t('drawer_card_pay_badge')}
               </span>
             )}
           </div>
@@ -109,7 +113,7 @@ export default function TransactionDetailDrawer({
               </span>
             </div>
             <p className="text-xs text-[#86868B] tabular-nums pt-0.5">
-              Approx. {convertedAmount} (Ref. FX @ 1 USD = {fxRate.toFixed(2)} DOP)
+              {t('drawer_approx_fx', { value: convertedAmount, rate: fxRate.toFixed(2) })}
             </p>
           </div>
 
@@ -117,7 +121,7 @@ export default function TransactionDetailDrawer({
           <div className="bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.04] dark:border-white/5 rounded-2xl p-4 space-y-3">
             <div className="flex items-center justify-between text-xs">
               <span className="text-[#86868B] flex items-center gap-1.5">
-                <Calendar className="w-3.5 h-3.5" /> Date
+                <Calendar className="w-3.5 h-3.5" /> {t('drawer_date')}
               </span>
               <span className="font-medium text-[#1D1D1F] dark:text-white tabular-nums">{tx.date}</span>
             </div>
@@ -126,19 +130,19 @@ export default function TransactionDetailDrawer({
 
             <div className="flex items-center justify-between text-xs">
               <span className="text-[#86868B] flex items-center gap-1.5">
-                <Tag className="w-3.5 h-3.5" /> Category
+                <Tag className="w-3.5 h-3.5" /> {t('drawer_category')}
               </span>
-              <span className="font-medium text-[#1D1D1F] dark:text-white">{tx.category}</span>
+              <span className="font-medium text-[#1D1D1F] dark:text-white">{tCat(tx.category)}</span>
             </div>
 
             <div className="h-[0.5px] bg-black/[0.06] dark:bg-white/10" />
 
             <div className="flex items-center justify-between text-xs">
               <span className="text-[#86868B] flex items-center gap-1.5">
-                <CreditCard className="w-3.5 h-3.5" /> {tx.isTransfer && transferToBudget ? 'From Account' : 'Linked Product / Account'}
+                <CreditCard className="w-3.5 h-3.5" /> {tx.isTransfer && transferToBudget ? t('drawer_from') : t('drawer_linked_product')}
               </span>
               <span className="font-medium text-[#1D1D1F] dark:text-white truncate max-w-[200px]">
-                {linkedBudget ? linkedBudget.name || linkedBudget.category : 'General Ledger'}
+                {linkedBudget ? linkedBudget.name || linkedBudget.category : t('drawer_general_ledger')}
               </span>
             </div>
 
@@ -147,7 +151,7 @@ export default function TransactionDetailDrawer({
                 <div className="h-[0.5px] bg-black/[0.06] dark:bg-white/10" />
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-[#86868B] flex items-center gap-1.5">
-                    <ArrowRightLeft className="w-3.5 h-3.5 text-[#0071E3]" /> To Account
+                    <ArrowRightLeft className="w-3.5 h-3.5 text-[#0071E3]" /> {t('drawer_to')}
                   </span>
                   <span className="font-medium text-[#1D1D1F] dark:text-white">
                     {transferToBudget.name || transferToBudget.category}
@@ -161,16 +165,16 @@ export default function TransactionDetailDrawer({
                 <div className="h-[0.5px] bg-black/[0.06] dark:bg-white/10" />
                 <div className="flex items-start justify-between text-xs gap-2">
                   <span className="text-[#86868B] flex items-center gap-1.5 shrink-0">
-                    <Calendar className="w-3.5 h-3.5 text-[#FF9F0A]" /> {isCardPay ? 'Aplica al Ciclo' : 'Statement Cycle'}
+                    <Calendar className="w-3.5 h-3.5 text-[#FF9F0A]" /> {isCardPay ? t('drawer_applies_cycle') : t('drawer_statement_cycle')}
                   </span>
                   <div className="text-right tabular-nums">
                     <span className="font-semibold text-[#1D1D1F] dark:text-white block">
-                      {cardCycleInfo ? `Ciclo ${cardCycleInfo.label}` : `Ciclo ${cardCycleKey}`}
+                      {cardCycleInfo ? t('tx_badge_cycle', { cycle: cardCycleInfo.label }) : t('tx_badge_cycle', { cycle: cardCycleKey })}
                     </span>
                     {cardCycleInfo && (
                       <span className="text-[11px] text-[#86868B] block">
                         {cardCycleInfo.periodLabel}
-                        {cardCycleInfo.dueDate ? ` • Pago ${formatShortIsoDate(cardCycleInfo.dueDate)}` : ''}
+                        {cardCycleInfo.dueDate ? ` • ${t('drawer_cycle_due_short', { date: formatShortIsoDate(cardCycleInfo.dueDate, language) })}` : ''}
                       </span>
                     )}
                   </div>
@@ -183,10 +187,10 @@ export default function TransactionDetailDrawer({
                 <div className="h-[0.5px] bg-black/[0.06] dark:bg-white/10" />
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-[#86868B] flex items-center gap-1.5">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-[#D70015] dark:text-[#FF3B30]" /> Impact on Cashflow
+                    <CheckCircle2 className="w-3.5 h-3.5 text-[#D70015] dark:text-[#FF3B30]" /> {t('drawer_impact_cashflow')}
                   </span>
                   <span className="font-semibold text-[#D70015] dark:text-[#FF3B30]">
-                    Real Outflow Expense (Debt Service)
+                    {t('drawer_real_outflow')}
                   </span>
                 </div>
               </>
@@ -197,12 +201,12 @@ export default function TransactionDetailDrawer({
                 <div className="h-[0.5px] bg-black/[0.06] dark:bg-white/10" />
                 <div className="flex items-start justify-between text-xs gap-2">
                   <span className="text-[#86868B] flex items-center gap-1.5 shrink-0">
-                    <Users className="w-3.5 h-3.5 text-[#0071E3] dark:text-[#B9CEE8]" /> Shared Access
+                    <Users className="w-3.5 h-3.5 text-[#0071E3] dark:text-[#B9CEE8]" /> {t('drawer_shared_access')}
                   </span>
                   <div className="text-right">
                     {(tx.createdByName || tx.createdByEmail) && (
                       <span className="font-medium text-[#1D1D1F] dark:text-white block">
-                        Recorded by {tx.createdByName || tx.createdByEmail}
+                        {t('drawer_recorded_by', { author: tx.createdByName || tx.createdByEmail || '' })}
                       </span>
                     )}
                     <span className="text-[11px] text-[#86868B] block break-all">
@@ -218,7 +222,7 @@ export default function TransactionDetailDrawer({
           {displayNotes && (
             <div className="bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.04] dark:border-white/5 rounded-2xl p-4 space-y-2">
               <span className="text-[11px] text-[#86868B] uppercase tracking-wider font-semibold block">
-                Notes
+                {t('common_notes')}
               </span>
               <p className="text-xs text-[#6E6E73] dark:text-zinc-300 leading-relaxed">
                 {displayNotes}
@@ -236,7 +240,7 @@ export default function TransactionDetailDrawer({
             }}
             className="flex-1 min-w-[120px] py-2.5 rounded-full text-xs font-semibold bg-[#0E0E11] dark:bg-[#B9CEE8] text-white dark:text-[#0E0E11] hover:opacity-90 transition cursor-pointer"
           >
-            Edit Transaction
+            {t('drawer_edit_btn')}
           </button>
           {onLinkTransfer && budgets.length >= 2 && (
             <button
@@ -246,10 +250,10 @@ export default function TransactionDetailDrawer({
                 onClose();
               }}
               className="px-3.5 py-2.5 rounded-full text-xs font-semibold bg-[#0071E3]/10 text-[#0071E3] dark:text-[#5AC8FA] hover:bg-[#0071E3]/20 border border-[#0071E3]/25 transition active:scale-[0.98] flex items-center gap-1.5"
-              title={tx.isTransfer ? 'Re-link or update bank transfer accounts' : 'Attach or pair as a bank transfer'}
+              title={tx.isTransfer ? t('drawer_link_transfer_tip_relink') : t('drawer_link_transfer_tip')}
             >
               <Link2 className="w-3.5 h-3.5" />
-              {tx.isTransfer ? 'Re-link Transfer' : 'Link Transfer'}
+              {tx.isTransfer ? t('drawer_relink_btn') : t('drawer_link_btn')}
             </button>
           )}
           {isConfirmingDelete ? (
@@ -262,14 +266,14 @@ export default function TransactionDetailDrawer({
                 }}
                 className="px-4 py-2.5 rounded-full text-xs font-semibold bg-[#FF3B30] text-white hover:bg-rose-600 transition active:scale-[0.98] cursor-pointer"
               >
-                Confirm Delete
+                {t('drawer_confirm_delete_btn')}
               </button>
               <button
                 type="button"
                 onClick={() => setIsConfirmingDelete(false)}
                 className="px-3 py-2.5 rounded-full text-xs font-semibold bg-[#F2F2F7] dark:bg-white/10 text-[#86868B] hover:text-[#1D1D1F] dark:hover:text-white transition cursor-pointer"
               >
-                Cancel
+                {t('common_cancel')}
               </button>
             </div>
           ) : (
@@ -278,7 +282,7 @@ export default function TransactionDetailDrawer({
               onClick={() => setIsConfirmingDelete(true)}
               className="px-4 py-2.5 rounded-full text-xs font-semibold bg-[#FF3B30]/12 text-[#D70015] dark:text-rose-300 hover:bg-[#FF3B30]/20 border border-[#FF3B30]/25 transition active:scale-[0.98] cursor-pointer"
             >
-              Delete
+              {t('common_delete')}
             </button>
           )}
         </div>

@@ -1,3 +1,5 @@
+import { Language, capitalizeFirst, getLocale } from '../i18n/translations';
+
 export type LoanCalcMethod = 'amortized' | 'flat';
 export type LoanRatePeriod = 'annual' | 'monthly';
 
@@ -387,26 +389,27 @@ export function diffDaysIso(fromIso: string, toIso: string): number {
   return Math.round((t2 - t1) / (1000 * 60 * 60 * 24));
 }
 
-export function formatShortIsoDate(isoDate?: string | null): string {
+export function formatShortIsoDate(isoDate?: string | null, lang: Language = 'en'): string {
   if (!isoDate) return '';
   const parts = isoDate.slice(0, 10).split('-').map(Number);
   if (parts.length !== 3 || parts.some(isNaN)) return isoDate;
   const d = new Date(parts[0], parts[1] - 1, parts[2]);
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  return d.toLocaleDateString(getLocale(lang), { month: 'short', day: 'numeric' });
 }
 
-export function formatMonthKeyLabel(monthKey: string): string {
+export function formatMonthKeyLabel(monthKey: string, lang: Language = 'en'): string {
   const parts = (monthKey || '').slice(0, 7).split('-').map(Number);
   if (parts.length !== 2 || parts.some(isNaN)) return monthKey;
   const d = new Date(parts[0], parts[1] - 1, 1);
-  return d.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+  return capitalizeFirst(d.toLocaleDateString(getLocale(lang), { month: 'short', year: 'numeric' }));
 }
 
 export function getCreditCardCycleForMonth(
   cutoffDay: number,
   dueDay: number | null,
   cycleMonthKey: string,
-  referenceDate: Date = new Date()
+  referenceDate: Date = new Date(),
+  lang: Language = 'en'
 ): CreditCardCycleInfo {
   const cleanCutoffDay = Math.min(31, Math.max(1, Math.floor(cutoffDay)));
   const cleanDueDay = dueDay !== null ? Math.min(31, Math.max(1, Math.floor(dueDay))) : null;
@@ -448,8 +451,8 @@ export function getCreditCardCycleForMonth(
     dueDate,
     cutoffDay: cleanCutoffDay,
     dueDay: cleanDueDay,
-    label: formatMonthKeyLabel(normalizedKey),
-    periodLabel: `${formatShortIsoDate(startDate)} – ${formatShortIsoDate(cutoffDate)}`,
+    label: formatMonthKeyLabel(normalizedKey, lang),
+    periodLabel: `${formatShortIsoDate(startDate, lang)} – ${formatShortIsoDate(cutoffDate, lang)}`,
     daysUntilCutoff,
     daysUntilDue,
     status,
@@ -497,7 +500,8 @@ export function getRecentCreditCardCycles(
   centerMonthKey?: string,
   pastCount = 8,
   futureCount = 2,
-  referenceDate: Date = new Date()
+  referenceDate: Date = new Date(),
+  lang: Language = 'en'
 ): CreditCardCycleInfo[] {
   const baseKey =
     centerMonthKey && /^\d{4}-\d{2}$/.test(centerMonthKey)
@@ -507,7 +511,7 @@ export function getRecentCreditCardCycles(
   const list: CreditCardCycleInfo[] = [];
   for (let offset = futureCount; offset >= -pastCount; offset--) {
     const key = shiftMonthKey(baseKey, offset);
-    list.push(getCreditCardCycleForMonth(cutoffDay, dueDay, key, referenceDate));
+    list.push(getCreditCardCycleForMonth(cutoffDay, dueDay, key, referenceDate, lang));
   }
   return list;
 }
@@ -530,7 +534,8 @@ export function getCleanTransactionDisplay(
     isLoanPayment?: boolean;
   },
   fromAccount?: { accountType?: string; name?: string; category?: string } | null,
-  toAccount?: { accountType?: string; name?: string; category?: string } | null
+  toAccount?: { accountType?: string; name?: string; category?: string } | null,
+  lang: Language = 'en'
 ): CleanTransactionDisplay {
   const rawTitle = (tx.title || '').trim();
   const rawNotes = (tx.notes || '').trim();
@@ -539,16 +544,25 @@ export function getCleanTransactionDisplay(
   );
   const debtLabel =
     toAccount?.accountType === 'loan' || fromAccount?.accountType === 'loan'
-      ? 'Loan Payment'
+      ? lang === 'es'
+        ? 'Pago de Préstamo'
+        : 'Loan Payment'
+      : lang === 'es'
+      ? 'Pago de Tarjeta'
       : 'Card Payment';
 
-  const redundantTransferTitle = /^(?:transfer\s*:|payment\s*[:-]|pago\s*(?:de\s*)?(?:tarjeta|pr[eé]stamo)\s*[:-]|internal\s+transfer\b|self\s+transfer$)/i;
+  const redundantTransferTitle =
+    /^(?:transfer\s*:|transferencia\s*:|payment\s*[:-]|pago\s*(?:de\s*)?(?:tarjeta|pr[eé]stamo)\s*[:-]|internal\s+transfer\b|transferencia\s+interna\b|self\s+transfer$|transferencia\s+propia$)/i;
   const redundantPaymentTitle = /^(?:payment\s*[:-]|pago\s*(?:de\s*)?(?:tarjeta|pr[eé]stamo)\s*[:-])/i;
 
   let displayTitle = rawTitle;
   if (tx.isTransfer) {
     if (!rawTitle || redundantTransferTitle.test(rawTitle)) {
-      displayTitle = isDebtPayment ? debtLabel : 'Self Transfer';
+      displayTitle = isDebtPayment
+        ? debtLabel
+        : lang === 'es'
+        ? 'Transferencia Propia'
+        : 'Self Transfer';
     }
   } else if (tx.isLoanPayment) {
     if (!rawTitle || redundantPaymentTitle.test(rawTitle)) {
@@ -560,11 +574,12 @@ export function getCleanTransactionDisplay(
   const isRedundantNote =
     !rawNotes ||
     /^internal\s+transfer\s+from\s+/i.test(rawNotes) ||
+    /^transferencia\s+interna\s+de\s+/i.test(rawNotes) ||
     normalizedNotes === rawTitle.toLowerCase() ||
     normalizedNotes === displayTitle.toLowerCase();
 
   return {
-    displayTitle: displayTitle || 'Transaction',
+    displayTitle: displayTitle || (lang === 'es' ? 'Transacción' : 'Transaction'),
     displayNotes: isRedundantNote ? '' : rawNotes,
     isDebtPayment
   };
@@ -695,7 +710,11 @@ export interface SoftCapEvaluation {
   label: string;
 }
 
-export function evaluateCreditCardSoftCap(cycleSpent: number, softCap?: number): SoftCapEvaluation {
+export function evaluateCreditCardSoftCap(
+  cycleSpent: number,
+  softCap?: number,
+  lang: Language = 'en'
+): SoftCapEvaluation {
   const cap = Math.max(0, Number(softCap) || 0);
   const spent = Math.max(0, Number(cycleSpent) || 0);
   if (cap <= 0) {
@@ -712,13 +731,20 @@ export function evaluateCreditCardSoftCap(cycleSpent: number, softCap?: number):
   const pct = Math.round((spent / cap) * 100);
   const remainingToCap = Number((cap - spent).toFixed(2));
   let level: SoftCapLevel = 'safe';
-  let label = `${pct}% de tope personal`;
+  let label = lang === 'es' ? `${pct}% de tope personal` : `${pct}% of personal cap`;
   if (pct >= 90) {
     level = 'critical';
-    label = pct >= 100 ? `Tope excedido (${pct}%)` : `Alerta crítica (${pct}% ≥ 90%)`;
+    label =
+      pct >= 100
+        ? lang === 'es'
+          ? `Tope excedido (${pct}%)`
+          : `Cap exceeded (${pct}%)`
+        : lang === 'es'
+        ? `Alerta crítica (${pct}% ≥ 90%)`
+        : `Critical alert (${pct}% ≥ 90%)`;
   } else if (pct >= 75) {
     level = 'warning';
-    label = `Precaución (${pct}% ≥ 75%)`;
+    label = lang === 'es' ? `Precaución (${pct}% ≥ 75%)` : `Caution (${pct}% ≥ 75%)`;
   }
   return {
     hasSoftCap: true,
@@ -741,18 +767,25 @@ export interface GoldenRuleAdvisory {
 export function getCreditCardGoldenRuleStatus(
   cutoffDay: number,
   dueDay: number | null,
-  referenceDate: Date = new Date()
+  referenceDate: Date = new Date(),
+  lang: Language = 'en'
 ): GoldenRuleAdvisory {
   const activeKey = getActiveCreditCardCycleKey(cutoffDay, referenceDate);
-  const info = getCreditCardCycleForMonth(cutoffDay, dueDay, activeKey, referenceDate);
+  const info = getCreditCardCycleForMonth(cutoffDay, dueDay, activeKey, referenceDate, lang);
   const days = Math.max(0, info.daysUntilCutoff);
 
   if (days >= 15) {
     return {
       status: 'good',
       daysUntilCutoff: days,
-      headline: `Hoy es buen momento para usarla (corta en ${days} días)`,
-      detail: 'Obtendrás el máximo financiamiento sin intereses hasta el próximo mes.'
+      headline:
+        lang === 'es'
+          ? `Hoy es buen momento para usarla (corta en ${days} días)`
+          : `Good time to use this card (cutoff in ${days} days)`,
+      detail:
+        lang === 'es'
+          ? 'Obtendrás el máximo financiamiento sin intereses hasta el próximo mes.'
+          : 'You get maximum interest-free grace period until next billing month.'
     };
   }
   if (days <= 5) {
@@ -760,17 +793,27 @@ export function getCreditCardGoldenRuleStatus(
       status: 'avoid',
       daysUntilCutoff: days,
       headline:
-        days === 0
-          ? 'Evita usarla hoy (corta hoy — el pago te tocará este mismo ciclo)'
-          : `Evita usarla hoy (corta en ${days} ${days === 1 ? 'día' : 'días'} — el pago te tocará este mismo mes)`,
-      detail: 'Espera pasar la fecha de corte para ganar ~30 días adicionales de financiamiento.'
+        lang === 'es'
+          ? days === 0
+            ? 'Evita usarla hoy (corta hoy — el pago te tocará este mismo ciclo)'
+            : `Evita usarla hoy (corta en ${days} ${days === 1 ? 'día' : 'días'} — el pago te tocará este mismo mes)`
+          : days === 0
+          ? 'Avoid using today (cuts off today — due this cycle)'
+          : `Avoid using today (cutoff in ${days} ${days === 1 ? 'day' : 'days'} — due this month)`,
+      detail:
+        lang === 'es'
+          ? 'Espera pasar la fecha de corte para ganar ~30 días adicionales de financiamiento.'
+          : 'Wait until after the cutoff date to gain ~30 extra days before payment is due.'
     };
   }
   return {
     status: 'neutral',
     daysUntilCutoff: days,
-    headline: `Corta en ${days} días`,
-    detail: `Fecha de corte: ${formatShortIsoDate(info.cutoffDate)}${info.dueDate ? ` • Pago ${formatShortIsoDate(info.dueDate)}` : ''}`
+    headline: lang === 'es' ? `Corta en ${days} días` : `Cuts off in ${days} days`,
+    detail:
+      lang === 'es'
+        ? `Fecha de corte: ${formatShortIsoDate(info.cutoffDate, lang)}${info.dueDate ? ` • Pago ${formatShortIsoDate(info.dueDate, lang)}` : ''}`
+        : `Cutoff date: ${formatShortIsoDate(info.cutoffDate, lang)}${info.dueDate ? ` • Due ${formatShortIsoDate(info.dueDate, lang)}` : ''}`
   };
 }
 
@@ -870,7 +913,7 @@ export function findSimilarCandidatesForTransaction<
     isLoanPayment?: boolean;
   },
   B extends { id: string; name?: string; category?: string; accountType?: string }
->(primaryTx: T, transactions: T[], budgets: B[]): SimilarCandidateResult<T>[] {
+>(primaryTx: T, transactions: T[], budgets: B[], lang: Language = 'en'): SimilarCandidateResult<T>[] {
   const primaryAmt = Math.abs(Number(primaryTx.amount) || 0);
   const primaryDate = primaryTx.date || '';
   const budgetById: Record<string, B> = {};
@@ -951,13 +994,13 @@ export function findSimilarCandidatesForTransaction<
         (oppositeType || mirrorOfExistingTransfer || liquidDebtPair || Boolean(t.isTransfer));
 
       const reasons: string[] = [];
-      if (exactAmount) reasons.push('Exact amount');
-      else if (closeAmount) reasons.push('~Amount');
-      if (days <= 0.5) reasons.push('Same day');
-      else if (days <= 5) reasons.push(`${Math.round(days)}d apart`);
-      if (mirrorOfExistingTransfer) reasons.push('Mirror entry');
-      if (liquidDebtPair) reasons.push('Bank → Card/Loan');
-      if (crossMention) reasons.push('Mentions bank');
+      if (exactAmount) reasons.push(lang === 'es' ? 'Monto exacto' : 'Exact amount');
+      else if (closeAmount) reasons.push(lang === 'es' ? '~Monto' : '~Amount');
+      if (days <= 0.5) reasons.push(lang === 'es' ? 'Mismo día' : 'Same day');
+      else if (days <= 5) reasons.push(lang === 'es' ? `${Math.round(days)}d de diferencia` : `${Math.round(days)}d apart`);
+      if (mirrorOfExistingTransfer) reasons.push(lang === 'es' ? 'Registro espejo' : 'Mirror entry');
+      if (liquidDebtPair) reasons.push(lang === 'es' ? 'Banco → Tarjeta/Préstamo' : 'Bank → Card/Loan');
+      if (crossMention) reasons.push(lang === 'es' ? 'Menciona banco' : 'Mentions bank');
 
       const score =
         (isSuggested ? 100 : 0) +
@@ -1007,7 +1050,7 @@ export function findSimilarTransferPairs<
     isLoanPayment?: boolean;
   },
   B extends { id: string; name?: string; category?: string; accountType?: string }
->(transactions: T[], budgets: B[]): TransferMatchCandidate<T>[] {
+>(transactions: T[], budgets: B[], lang: Language = 'en'): TransferMatchCandidate<T>[] {
   if (budgets.length < 2 || transactions.length < 2) return [];
 
   const budgetById: Record<string, B> = {};
@@ -1172,14 +1215,25 @@ export function findSimilarTransferPairs<
         titleMentionsAccount(primaryTx.title, toAcc) || titleMentionsAccount(partnerTx.title, fromAcc);
 
       const reasons: string[] = [];
-      if (exactAmt) reasons.push('Exact amount');
-      else reasons.push('~Amount');
-      if (days <= 0.5) reasons.push('Same day');
-      else reasons.push(`${Math.round(days)}d apart`);
-      if (primaryTx.isTransfer) reasons.push('Mirror of transfer');
-      if (isDebtPair) reasons.push(toAcc?.accountType === 'loan' ? 'Bank → Loan' : 'Bank → Card');
-      else reasons.push('Bank ↔ Bank');
-      if (crossMention) reasons.push('Account name match');
+      if (exactAmt) reasons.push(lang === 'es' ? 'Monto exacto' : 'Exact amount');
+      else reasons.push(lang === 'es' ? '~Monto' : '~Amount');
+      if (days <= 0.5) reasons.push(lang === 'es' ? 'Mismo día' : 'Same day');
+      else reasons.push(lang === 'es' ? `${Math.round(days)}d de diferencia` : `${Math.round(days)}d apart`);
+      if (primaryTx.isTransfer) reasons.push(lang === 'es' ? 'Espejo de transferencia' : 'Mirror of transfer');
+      if (isDebtPair) {
+        reasons.push(
+          toAcc?.accountType === 'loan'
+            ? lang === 'es'
+              ? 'Banco → Préstamo'
+              : 'Bank → Loan'
+            : lang === 'es'
+            ? 'Banco → Tarjeta'
+            : 'Bank → Card'
+        );
+      } else {
+        reasons.push(lang === 'es' ? 'Banco ↔ Banco' : 'Bank ↔ Bank');
+      }
+      if (crossMention) reasons.push(lang === 'es' ? 'Coincidencia de cuenta' : 'Account name match');
 
       let score = 0;
       score += exactAmt ? 50 : 25;
@@ -1205,7 +1259,16 @@ export function findSimilarTransferPairs<
         toBudgetId,
         amount: Math.abs(Number(primaryTx.amount) || amtA),
         date: primaryTx.date || partnerTx.date || '',
-        title: primaryTx.title || partnerTx.title || (isDebtPair ? 'Debt Payment' : 'Bank Transfer'),
+        title:
+          primaryTx.title ||
+          partnerTx.title ||
+          (isDebtPair
+            ? lang === 'es'
+              ? 'Pago de Deuda'
+              : 'Debt Payment'
+            : lang === 'es'
+            ? 'Transferencia Bancaria'
+            : 'Bank Transfer'),
         confidence,
         score,
         reasons

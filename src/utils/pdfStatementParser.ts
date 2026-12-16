@@ -1,5 +1,6 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import { Language, capitalizeFirst, getLocale } from '../i18n/translations';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -7,11 +8,15 @@ export type PdfPasswordReason = 'NEED_PASSWORD' | 'INCORRECT_PASSWORD';
 
 export class PdfPasswordError extends Error {
   reason: PdfPasswordReason;
-  constructor(reason: PdfPasswordReason, message?: string) {
+  constructor(reason: PdfPasswordReason, message?: string, lang: Language = 'en') {
     super(
       message ||
         (reason === 'INCORRECT_PASSWORD'
-          ? 'Incorrect PDF password. Please double-check and try again.'
+          ? lang === 'es'
+            ? 'Contraseña de PDF incorrecta. Verifica e intenta de nuevo.'
+            : 'Incorrect PDF password. Please double-check and try again.'
+          : lang === 'es'
+          ? 'Este estado en PDF está protegido con contraseña. Ingrésala para desbloquearlo.'
           : 'This PDF statement is password-protected. Please enter its password to unlock.')
     );
     this.name = 'PdfPasswordError';
@@ -71,7 +76,11 @@ const MONTH_MAP: Record<string, number> = {
 const MONTH_TEXT_PATTERN =
   '(?:ene(?:ro)?|feb(?:ruary|rero)?|mar(?:ch|zo)?|abr(?:il)?|may(?:o)?|jun(?:e|io)?|jul(?:y|io)?|ago(?:sto)?|sep(?:t(?:ember|iembre)?|tiembre)?|set(?:iembre)?|oct(?:ober|ubre)?|nov(?:ember|iembre)?|dic(?:iembre)?|jan(?:uary)?|apr(?:il)?|aug(?:ust)?|dec(?:ember)?)';
 
-function inferStatementYearAndMonth(fileName: string, lines: string[]): { year: number; month: number; period: string; accountName: string } {
+function inferStatementYearAndMonth(
+  fileName: string,
+  lines: string[],
+  lang: Language = 'en'
+): { year: number; month: number; period: string; accountName: string } {
   const combined = `${fileName}\n${lines.slice(0, 40).join('\n')}`;
   const currentYear = new Date().getFullYear();
 
@@ -105,7 +114,9 @@ function inferStatementYearAndMonth(fileName: string, lines: string[]): { year: 
     }
   }
 
-  const monthName = new Date(year, month - 1, 1).toLocaleString('en-US', { month: 'short' });
+  const monthName = capitalizeFirst(
+    new Date(year, month - 1, 1).toLocaleString(getLocale(lang), { month: 'short' })
+  );
   return {
     year,
     month,
@@ -296,7 +307,11 @@ const SKIP_SUMMARY_PATTERNS = [
   /^(?:p[aá]gina|page|pag)\s+\d+/i
 ];
 
-async function extractPdfRowsWithPositions(file: File, password?: string): Promise<PdfRowMeta[]> {
+async function extractPdfRowsWithPositions(
+  file: File,
+  password?: string,
+  lang: Language = 'en'
+): Promise<PdfRowMeta[]> {
   const arrayBuffer = await file.arrayBuffer();
   const loadingTask = pdfjsLib.getDocument({
     data: arrayBuffer,
@@ -317,7 +332,7 @@ async function extractPdfRowsWithPositions(file: File, password?: string): Promi
         err?.code === pdfjsLib.PasswordResponses.INCORRECT_PASSWORD || Boolean(password)
           ? 'INCORRECT_PASSWORD'
           : 'NEED_PASSWORD';
-      throw new PdfPasswordError(reason);
+      throw new PdfPasswordError(reason, undefined, lang);
     }
     throw err;
   }
@@ -375,8 +390,12 @@ function normalizePdfRowText(text: string): string {
     .trim();
 }
 
-export async function extractPdfTextLines(file: File, password?: string): Promise<string[]> {
-  const rows = await extractPdfRowsWithPositions(file, password);
+export async function extractPdfTextLines(
+  file: File,
+  password?: string,
+  lang: Language = 'en'
+): Promise<string[]> {
+  const rows = await extractPdfRowsWithPositions(file, password, lang);
   return rows.map(r => r.text);
 }
 
@@ -447,11 +466,12 @@ export async function parsePdfStatementLocally(
   file: File,
   availableCategories: string[],
   preferredCurrency: string,
-  password?: string
+  password?: string,
+  lang: Language = 'en'
 ): Promise<ParsedStatementResult> {
-  const rows = await extractPdfRowsWithPositions(file, password);
+  const rows = await extractPdfRowsWithPositions(file, password, lang);
   const lines = rows.map(r => r.text);
-  const meta = inferStatementYearAndMonth(file.name, lines);
+  const meta = inferStatementYearAndMonth(file.name, lines, lang);
   const layout = detectColumnLayout(rows);
 
   const coreDateGroup =
@@ -688,7 +708,8 @@ export async function parsePdfStatementLocally(
 
     const isLoanPayment = isPaymentKeyword && type === 'expense';
     const otherAmounts = rawAmountMatches.filter(a => a !== chosen).map(a => a.full.trim());
-    const notes = otherAmounts.length > 0 ? `Statement ref amounts: ${otherAmounts.join(', ')}` : '';
+    const notesPrefix = lang === 'es' ? 'Montos ref. estado:' : 'Statement ref amounts:';
+    const notes = otherAmounts.length > 0 ? `${notesPrefix} ${otherAmounts.join(', ')}` : '';
 
     const txIndex = transactions.length;
     if (rowBalValue !== null) {

@@ -82,6 +82,13 @@ import TransferModal from './components/TransferModal';
 import LinkTransferModal from './components/LinkTransferModal';
 import AutoLinkTransfersModal from './components/AutoLinkTransfersModal';
 import PayLoanQuotaModal, { PayLoanQuotaPayload } from './components/PayLoanQuotaModal';
+import { useTranslation } from './i18n/LanguageContext';
+import {
+  Language,
+  capitalizeFirst,
+  getStoredLanguage,
+  translate
+} from './i18n/translations';
 
 const app = initializeApp(firebaseConfig);
 const db = getFirestore(app, firebaseConfig.firestoreDatabaseId || 'seashore');
@@ -133,16 +140,20 @@ function buildFirestoreErrorInfo(error: unknown, operationType: OperationType, p
   };
 }
 
-function formatReadableErrorMessage(error: unknown, fallback: string): string {
+function formatReadableErrorMessage(
+  error: unknown,
+  fallback: string,
+  lang: Language = getStoredLanguage()
+): string {
   const raw = error instanceof Error ? error.message : String(error || '');
   if (raw.includes('Missing or insufficient permissions') || raw.includes('permission-denied')) {
-    return `${fallback} (Missing or insufficient Firestore permissions.)`;
+    return `${fallback} ${translate(lang, 'err_firestore_perms')}`;
   }
   if (raw.includes('failed-precondition') || raw.includes('requires an index')) {
-    return `${fallback} (A Firestore index is required or still building.)`;
+    return `${fallback} ${translate(lang, 'err_firestore_index')}`;
   }
   if (raw.includes('client is offline') || raw.includes('unavailable')) {
-    return `${fallback} (Network unavailable — check your connection.)`;
+    return `${fallback} ${translate(lang, 'err_firestore_offline')}`;
   }
   return fallback;
 }
@@ -310,6 +321,10 @@ const CURRENCIES: Record<string, string> = {
 const COLORS = ['#B9CEE8', '#ECC7EC', '#34C759', '#F59E0B', '#60A5FA', '#A78BFA', '#F87171', '#94A3B8'];
 
 export default function App() {
+  const { language, setLanguage, locale, t } = useTranslation();
+  const languageRef = useRef<Language>(language);
+  languageRef.current = language;
+
   const [firebaseUser, setFirebaseUser] = useState<any>(null);
   const [currentUserProfile, setCurrentUserProfile] = useState<UserProfile | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -406,7 +421,7 @@ export default function App() {
 
   const reportAndThrowFirestoreError = useCallback(
     (error: unknown, operationType: OperationType, path: string | null, friendlyFallback: string): never => {
-      setAppError(formatReadableErrorMessage(error, friendlyFallback));
+      setAppError(formatReadableErrorMessage(error, friendlyFallback, languageRef.current));
       return handleFirestoreError(error, operationType, path);
     },
     []
@@ -415,7 +430,7 @@ export default function App() {
   const reportNonFatalFirestoreError = useCallback(
     (error: unknown, operationType: OperationType, path: string | null, friendlyFallback: string) => {
       logFirestoreError(error, operationType, path);
-      setAppError(formatReadableErrorMessage(error, friendlyFallback));
+      setAppError(formatReadableErrorMessage(error, friendlyFallback, languageRef.current));
     },
     []
   );
@@ -431,7 +446,14 @@ export default function App() {
           await loadOrCreateUserProfile(user);
         } catch (err) {
           console.error('Failed to initialize user session:', err);
-          setAppError(prev => prev || formatReadableErrorMessage(err, 'Unable to load your profile data. Please refresh and try again.'));
+          setAppError(prev =>
+            prev ||
+            formatReadableErrorMessage(
+              err,
+              translate(languageRef.current, 'err_init_session'),
+              languageRef.current
+            )
+          );
         }
       } else {
         setCurrentUserProfile(null);
@@ -452,7 +474,7 @@ export default function App() {
       } else {
         const newProfile: UserProfile = {
           id: user.uid,
-          name: (user.displayName || 'Finance User').slice(0, 100),
+          name: (user.displayName || translate(languageRef.current, 'app_user_fallback')).slice(0, 100),
           email: (user.email || '').slice(0, 100),
           avatar: '💳',
           currency: 'USD',
@@ -536,16 +558,16 @@ export default function App() {
     const sharedBudgetRes = hasShared ? settled[3] : null;
 
     if (ownedTxRes.status === 'rejected') {
-      reportNonFatalFirestoreError(ownedTxRes.reason, OperationType.LIST, 'transactions', 'Could not load your transactions.');
+      reportNonFatalFirestoreError(ownedTxRes.reason, OperationType.LIST, 'transactions', translate(languageRef.current, 'err_load_txs'));
     }
     if (ownedBudgetRes.status === 'rejected') {
-      reportNonFatalFirestoreError(ownedBudgetRes.reason, OperationType.LIST, 'budgets', 'Could not load your accounts and budgets.');
+      reportNonFatalFirestoreError(ownedBudgetRes.reason, OperationType.LIST, 'budgets', translate(languageRef.current, 'err_load_budgets'));
     }
     if (sharedTxRes?.status === 'rejected') {
-      reportNonFatalFirestoreError(sharedTxRes.reason, OperationType.LIST, 'transactions (shared)', 'Could not load shared transactions.');
+      reportNonFatalFirestoreError(sharedTxRes.reason, OperationType.LIST, 'transactions (shared)', translate(languageRef.current, 'err_load_shared_txs'));
     }
     if (sharedBudgetRes?.status === 'rejected') {
-      reportNonFatalFirestoreError(sharedBudgetRes.reason, OperationType.LIST, 'budgets (shared)', 'Could not load shared accounts.');
+      reportNonFatalFirestoreError(sharedBudgetRes.reason, OperationType.LIST, 'budgets (shared)', translate(languageRef.current, 'err_load_shared_budgets'));
     }
 
     const txMap = new Map<string, Transaction>();
@@ -611,7 +633,7 @@ export default function App() {
           flushTxs();
         },
         err => {
-          reportNonFatalFirestoreError(err, OperationType.LIST, 'transactions (listener)', 'Live sync issue for your transactions.');
+          reportNonFatalFirestoreError(err, OperationType.LIST, 'transactions (listener)', translate(languageRef.current, 'err_sync_txs'));
         }
       )
     );
@@ -625,7 +647,7 @@ export default function App() {
           flushBudgets();
         },
         err => {
-          reportNonFatalFirestoreError(err, OperationType.LIST, 'budgets (listener)', 'Live sync issue for your accounts.');
+          reportNonFatalFirestoreError(err, OperationType.LIST, 'budgets (listener)', translate(languageRef.current, 'err_sync_budgets'));
         }
       )
     );
@@ -641,7 +663,7 @@ export default function App() {
             }
           },
           err => {
-            reportNonFatalFirestoreError(err, OperationType.LIST, 'transactions (shared listener)', 'Could not sync shared transactions.');
+            reportNonFatalFirestoreError(err, OperationType.LIST, 'transactions (shared listener)', translate(languageRef.current, 'err_sync_shared_txs'));
           }
         )
       );
@@ -656,7 +678,7 @@ export default function App() {
             }
           },
           err => {
-            reportNonFatalFirestoreError(err, OperationType.LIST, 'budgets (shared listener)', 'Could not sync shared accounts.');
+            reportNonFatalFirestoreError(err, OperationType.LIST, 'budgets (shared listener)', translate(languageRef.current, 'err_sync_shared_budgets'));
           }
         )
       );
@@ -676,12 +698,10 @@ export default function App() {
     } catch (err: any) {
       if (err.code === 'auth/unauthorized-domain') {
         const host = typeof window !== 'undefined' ? window.location.hostname : 'your-domain';
-        setAuthError(
-          `Domain "${host}" is not authorized in Firebase Auth yet. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains.`
-        );
+        setAuthError(t('err_unauthorized_domain', { host }));
       } else if (err.code !== 'auth/cancelled-popup-request' && err.code !== 'auth/popup-closed-by-user') {
         console.error('Sign-in error:', err);
-        setAuthError(err.message || 'Failed to sign in. Please try again.');
+        setAuthError(err.message || t('err_signin_generic'));
       }
     } finally {
       setIsLoggingIn(false);
@@ -699,7 +719,7 @@ export default function App() {
   const handleDeleteAccountAndData = async () => {
     const user = auth.currentUser;
     if (!user) {
-      throw new Error('No signed-in user found.');
+      throw new Error(t('err_no_user_signed_in'));
     }
 
     const uid = user.uid;
@@ -936,11 +956,11 @@ export default function App() {
   }, []);
 
   const selectedMonthName = useMemo(() => {
-    if (globalSelectedMonth === 'All') return 'All Months';
+    if (globalSelectedMonth === 'All') return t('header_all_months');
     const [y, m] = globalSelectedMonth.split('-').map(Number);
     if (!y || !m) return globalSelectedMonth;
-    return new Date(y, m - 1, 1).toLocaleString('en-US', { month: 'long', year: 'numeric' });
-  }, [globalSelectedMonth]);
+    return capitalizeFirst(new Date(y, m - 1, 1).toLocaleString(locale, { month: 'long', year: 'numeric' }));
+  }, [globalSelectedMonth, locale, t]);
 
   const selectedMonthStats = useMemo(() => {
     const income = displayTransactions
@@ -961,7 +981,7 @@ export default function App() {
       const year = d.getFullYear();
       const monthNum = String(d.getMonth() + 1).padStart(2, '0');
       const key = `${year}-${monthNum}`;
-      const name = d.toLocaleString('en-US', { month: 'long', year: 'numeric' });
+      const name = capitalizeFirst(d.toLocaleString(locale, { month: 'long', year: 'numeric' }));
       const m = d.getMonth() + 1;
       let q: 'Q1' | 'Q2' | 'Q3' | 'Q4' = 'Q4';
       if (m >= 1 && m <= 3) q = 'Q1';
@@ -970,7 +990,7 @@ export default function App() {
       months.push({ name, key, q, isCurrentMonth: i === 0 });
     }
     return months;
-  }, []);
+  }, [locale]);
 
   const filteredMonthsStats = useMemo(() => {
     const listWithStats = allMonthsList.map(m => {
@@ -1226,7 +1246,7 @@ export default function App() {
     hadPreviousSharing = false
   ): Transaction => {
     const myEmail = normalizeEmail(currentUserProfile?.email || firebaseUser?.email);
-    const myName = (currentUserProfile?.name || firebaseUser?.displayName || myEmail || 'Member').slice(0, 100);
+    const myName = (currentUserProfile?.name || firebaseUser?.displayName || myEmail || t('app_member_fallback')).slice(0, 100);
     const nextShared = computeSharedEmailsForTx(tx, budgetList, myEmail);
     const out: Transaction = {
       ...tx,
@@ -1272,7 +1292,7 @@ export default function App() {
       try {
         await batch.commit();
       } catch (err) {
-        reportAndThrowFirestoreError(err, OperationType.UPDATE, `transactions/sync_sharing_${budgetId}`, 'Failed to sync sharing permissions on transactions.');
+        reportAndThrowFirestoreError(err, OperationType.UPDATE, `transactions/sync_sharing_${budgetId}`, t('err_sync_sharing_txs'));
       }
     }
 
@@ -1307,7 +1327,7 @@ export default function App() {
       try {
         await batch.commit();
       } catch (err) {
-        reportNonFatalFirestoreError(err, OperationType.UPDATE, `transactions/leave_${budgetId}`, 'Could not leave shared transactions.');
+        reportNonFatalFirestoreError(err, OperationType.UPDATE, `transactions/leave_${budgetId}`, t('err_leave_shared_txs'));
         return;
       }
     }
@@ -1315,7 +1335,7 @@ export default function App() {
     try {
       await updateDoc(doc(db, 'budgets', budgetId), { sharedWithEmails: nextShared });
     } catch (err) {
-      reportNonFatalFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`, 'Could not leave shared account.');
+      reportNonFatalFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`, t('err_leave_shared_account'));
       return;
     }
 
@@ -1351,7 +1371,7 @@ export default function App() {
       try {
         await updateDoc(doc(db, 'budgets', budgetId), patch);
       } catch (err) {
-        reportNonFatalFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`, 'Could not update account balance.');
+        reportNonFatalFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`, t('err_update_account_balance'));
       }
     }
     setBudgets(updatedBudgets);
@@ -1387,7 +1407,7 @@ export default function App() {
         userId: firebaseUser.uid,
         name: cat,
         category: cat,
-        description: `Auto-created budget for ${cat}`,
+        description: t('default_auto_budget_desc', { category: cat }),
         limit: Math.max(0, Number(suggestedLimit.toFixed(2))),
         color: COLORS[(currentBudgets.length + idx) % COLORS.length],
         accountType: 'standard',
@@ -1401,7 +1421,7 @@ export default function App() {
         await setDoc(doc(db, 'budgets', id), created);
         newBudgets.push(created);
       } catch (err) {
-        reportAndThrowFirestoreError(err, OperationType.CREATE, `budgets/${id}`, 'Could not auto-create category budget.');
+        reportAndThrowFirestoreError(err, OperationType.CREATE, `budgets/${id}`, t('err_auto_create_budget'));
       }
     }
 
@@ -1438,7 +1458,7 @@ export default function App() {
       await deleteDoc(doc(db, 'transactions', id));
     } catch (err: any) {
       if (err?.code !== 'not-found') {
-        reportNonFatalFirestoreError(err, OperationType.DELETE, `transactions/${id}`, 'Could not delete transaction from the database.');
+        reportNonFatalFirestoreError(err, OperationType.DELETE, `transactions/${id}`, t('err_delete_tx_db'));
       }
     }
   };
@@ -1483,9 +1503,9 @@ export default function App() {
     const isPayingDebt = toAcc?.accountType === 'credit_card' || toAcc?.accountType === 'loan';
     const defaultLabel = isPayingDebt
       ? toAcc?.accountType === 'loan'
-        ? 'Loan Payment'
-        : 'Card Payment'
-      : 'Self Transfer';
+        ? t('default_loan_payment_title')
+        : t('default_card_payment_title')
+      : t('default_self_transfer_title');
     const id = `tx_tr_${Date.now()}`;
 
     const newTx: Transaction = attachTxSharingMeta(
@@ -1512,7 +1532,7 @@ export default function App() {
     try {
       await setDoc(doc(db, 'transactions', id), stripUndefined(enrichedTx));
     } catch (err) {
-      reportAndThrowFirestoreError(err, OperationType.CREATE, `transactions/${id}`, 'Could not create transfer.');
+      reportAndThrowFirestoreError(err, OperationType.CREATE, `transactions/${id}`, t('err_create_transfer'));
     }
     if (touchedIds.length > 0) {
       await persistTouchedBudgets(touchedIds, nextBudgets);
@@ -1557,7 +1577,7 @@ export default function App() {
     const combinedNotes = (() => {
       const base = (notes || '').trim();
       if (partnerTx && partnerTx.title && !base.toLowerCase().includes(partnerTx.title.toLowerCase())) {
-        const pairInfo = `Linked entry: ${partnerTx.title}`;
+        const pairInfo = t('default_linked_entry_note', { title: partnerTx.title });
         return (base ? `${base} • ${pairInfo}` : pairInfo).slice(0, 500);
       }
       return base.slice(0, 500);
@@ -1570,7 +1590,7 @@ export default function App() {
         ...primaryTx,
         id: primaryTx.id,
         userId: primaryTx.userId || firebaseUser.uid,
-        title: (title || primaryTx.title || 'Bank Transfer').trim().slice(0, 200),
+        title: (title || primaryTx.title || t('default_bank_transfer_title')).trim().slice(0, 200),
         amount: Math.abs(Number(amount) || 0),
         type: 'expense' as const,
         category: (toIsDebt ? 'Debt Payment' : 'Transfer').slice(0, 50),
@@ -1595,7 +1615,7 @@ export default function App() {
     try {
       await updateDoc(doc(db, 'transactions', mergedTx.id), buildTxUpdatePatch(primaryTx, applied.enrichedTx));
     } catch (err) {
-      reportAndThrowFirestoreError(err, OperationType.UPDATE, `transactions/${mergedTx.id}`, 'Could not link transfer.');
+      reportAndThrowFirestoreError(err, OperationType.UPDATE, `transactions/${mergedTx.id}`, t('err_link_transfer'));
     }
 
     if (partnerTx && partnerTx.id !== primaryTx.id) {
@@ -1603,7 +1623,7 @@ export default function App() {
         await deleteDoc(doc(db, 'transactions', partnerTx.id));
       } catch (err: any) {
         if (err?.code !== 'not-found') {
-          reportAndThrowFirestoreError(err, OperationType.DELETE, `transactions/${partnerTx.id}`, 'Could not remove paired transfer entry.');
+          reportAndThrowFirestoreError(err, OperationType.DELETE, `transactions/${partnerTx.id}`, t('err_remove_paired_tx'));
         }
       }
     }
@@ -1661,7 +1681,7 @@ export default function App() {
       const combinedNotes = (() => {
         const base = (pair.notes || '').trim();
         if (latestPartner.title && !base.toLowerCase().includes(latestPartner.title.toLowerCase())) {
-          const pairInfo = `Linked entry: ${latestPartner.title}`;
+          const pairInfo = t('default_linked_entry_note', { title: latestPartner.title });
           return (base ? `${base} • ${pairInfo}` : pairInfo).slice(0, 500);
         }
         return base.slice(0, 500);
@@ -1674,7 +1694,7 @@ export default function App() {
           ...latestPrimary,
           id: latestPrimary.id,
           userId: latestPrimary.userId || firebaseUser.uid,
-          title: (pair.title || latestPrimary.title || 'Bank Transfer').trim().slice(0, 200),
+          title: (pair.title || latestPrimary.title || t('default_bank_transfer_title')).trim().slice(0, 200),
           amount: Math.abs(Number(pair.amount) || 0),
           type: 'expense' as const,
           category: (toIsDebt ? 'Debt Payment' : 'Transfer').slice(0, 50),
@@ -1709,7 +1729,7 @@ export default function App() {
       try {
         await updateDoc(doc(db, 'transactions', next.id), buildTxUpdatePatch(prev, next));
       } catch (err) {
-        reportAndThrowFirestoreError(err, OperationType.UPDATE, `transactions/${next.id}`, 'Could not update batch transfer link.');
+        reportAndThrowFirestoreError(err, OperationType.UPDATE, `transactions/${next.id}`, t('err_update_batch_link'));
       }
     }
 
@@ -1718,7 +1738,7 @@ export default function App() {
         await deleteDoc(doc(db, 'transactions', delId));
       } catch (err: any) {
         if (err?.code !== 'not-found') {
-          reportAndThrowFirestoreError(err, OperationType.DELETE, `transactions/${delId}`, 'Could not delete duplicate transfer entry.');
+          reportAndThrowFirestoreError(err, OperationType.DELETE, `transactions/${delId}`, t('err_delete_dup_tx'));
         }
       }
     }
@@ -1775,7 +1795,7 @@ export default function App() {
         {
           id,
           userId: firebaseUser.uid,
-          title: (r.title || 'Transaction').trim().slice(0, 200),
+          title: (r.title || t('default_tx_title')).trim().slice(0, 200),
           amount: stmtAmt,
           type: incomingType,
           category: (isTransferTx ? (isDebtPay ? 'Debt Payment' : (r.category || 'Transfer')) : r.category || 'Other').trim().slice(0, 50),
@@ -1809,7 +1829,7 @@ export default function App() {
       try {
         await batch.commit();
       } catch (err) {
-        reportAndThrowFirestoreError(err, OperationType.CREATE, `transactions/batch_${start}`, 'Could not import transactions.');
+        reportAndThrowFirestoreError(err, OperationType.CREATE, `transactions/batch_${start}`, t('err_import_txs'));
       }
     }
 
@@ -1833,7 +1853,7 @@ export default function App() {
       await updateDoc(doc(db, 'budgets', budgetId), { items: updatedItems });
       setBudgets(prev => prev.map(b => (b.id === budgetId ? updatedBudget : b)));
     } catch (err) {
-      reportNonFatalFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`, 'Could not update checklist item.');
+      reportNonFatalFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`, t('err_update_checklist'));
     }
   };
 
@@ -1950,7 +1970,7 @@ export default function App() {
           })
         );
       } catch (err) {
-        reportNonFatalFirestoreError(err, OperationType.UPDATE, `transactions/${updatedTx.id}`, 'Could not update loan payment split.');
+        reportNonFatalFirestoreError(err, OperationType.UPDATE, `transactions/${updatedTx.id}`, t('err_update_loan_split'));
         return null;
       }
     }
@@ -1961,7 +1981,7 @@ export default function App() {
         loanQuotas: workingQuotas
       });
     } catch (err) {
-      reportNonFatalFirestoreError(err, OperationType.UPDATE, `budgets/${target.id}`, 'Could not update loan quotas.');
+      reportNonFatalFirestoreError(err, OperationType.UPDATE, `budgets/${target.id}`, t('err_update_loan_quotas'));
       return null;
     }
 
@@ -2012,7 +2032,7 @@ export default function App() {
           setTransactions(prev => prev.filter(t => t.id !== linkedTx.id));
         } catch (err: any) {
           if (err?.code !== 'not-found') {
-            reportNonFatalFirestoreError(err, OperationType.DELETE, `transactions/${linkedTx.id}`, 'Could not remove linked quota payment.');
+            reportNonFatalFirestoreError(err, OperationType.DELETE, `transactions/${linkedTx.id}`, t('err_remove_linked_quota'));
             return;
           }
         }
@@ -2023,7 +2043,7 @@ export default function App() {
           setTransactions(prev => prev.filter(t => t.id !== quota.paymentTxId));
         } catch (err: any) {
           if (err?.code !== 'not-found') {
-            reportNonFatalFirestoreError(err, OperationType.DELETE, `transactions/${quota.paymentTxId}`, 'Could not remove linked quota payment.');
+            reportNonFatalFirestoreError(err, OperationType.DELETE, `transactions/${quota.paymentTxId}`, t('err_remove_linked_quota'));
             return;
           }
         }
@@ -2049,7 +2069,7 @@ export default function App() {
           });
           setTransactions(prev => prev.map(t => (t.id === refTx.id ? cleanedTx : t)));
         } catch (err) {
-          reportNonFatalFirestoreError(err, OperationType.UPDATE, `transactions/${refTx.id}`, 'Could not unlink quota reference from transaction.');
+          reportNonFatalFirestoreError(err, OperationType.UPDATE, `transactions/${refTx.id}`, t('err_unlink_quota_ref'));
           return;
         }
       }
@@ -2079,7 +2099,7 @@ export default function App() {
         });
         setBudgets(prev => prev.map(b => (b.id === budgetId ? updatedBudget : b)));
       } catch (err) {
-        reportNonFatalFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`, 'Could not update loan quota status.');
+        reportNonFatalFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`, t('err_update_loan_quota_status'));
       }
       return;
     }
@@ -2154,10 +2174,10 @@ export default function App() {
 
     const noteDetails = [
       notes?.trim(),
-      `Cuota #${targetQuota.quotaNumber}`,
-      `Capital: ${principalPaid.toFixed(2)}`,
-      `Interés: ${interestPaid.toFixed(2)}`,
-      excessAmount > 0 ? `Exceso a capital: ${excessAmount.toFixed(2)}` : null
+      t('default_quota_label', { num: targetQuota.quotaNumber }),
+      t('default_quota_principal', { amount: principalPaid.toFixed(2) }),
+      t('default_quota_interest', { amount: interestPaid.toFixed(2) }),
+      excessAmount > 0 ? t('default_quota_excess', { amount: excessAmount.toFixed(2) }) : null
     ]
       .filter(Boolean)
       .join(' • ');
@@ -2166,7 +2186,10 @@ export default function App() {
       {
         id: txId,
         userId: firebaseUser.uid,
-        title: `Cuota #${targetQuota.quotaNumber} - ${targetLoan.name || targetLoan.category}`.slice(0, 200),
+        title: t('default_quota_title', {
+          num: targetQuota.quotaNumber,
+          name: targetLoan.name || targetLoan.category
+        }).slice(0, 200),
         amount: amt,
         type: 'expense',
         category: (targetLoan.category || targetLoan.name || 'Debt Payment').slice(0, 50),
@@ -2215,7 +2238,7 @@ export default function App() {
         );
       }
     } catch (err) {
-      reportAndThrowFirestoreError(err, OperationType.WRITE, `transactions/${txId}`, 'Could not process loan payment.');
+      reportAndThrowFirestoreError(err, OperationType.WRITE, `transactions/${txId}`, t('err_process_loan_payment'));
     }
 
     setBudgets(prev =>
@@ -2268,7 +2291,7 @@ export default function App() {
       });
       setBudgets(prev => prev.map(b => (b.id === budgetId ? updatedBudget : b)));
     } catch (err) {
-      reportNonFatalFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`, 'Could not add loan quota.');
+      reportNonFatalFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`, t('err_add_loan_quota'));
     }
   };
 
@@ -2290,7 +2313,7 @@ export default function App() {
       });
       setBudgets(prev => prev.map(b => (b.id === budgetId ? updatedBudget : b)));
     } catch (err) {
-      reportNonFatalFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`, 'Could not delete loan quota.');
+      reportNonFatalFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`, t('err_delete_loan_quota'));
     }
   };
 
@@ -2332,13 +2355,13 @@ export default function App() {
       });
       setBudgets(prev => prev.map(b => (b.id === budgetId ? updatedBudget : b)));
     } catch (err) {
-      reportNonFatalFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`, 'Could not generate loan quotas.');
+      reportNonFatalFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`, t('err_generate_loan_quotas'));
     }
   };
 
   const handleOpenRecordPayment = (b: Budget) => {
     if (b.accountType === 'credit_card') {
-      handleOpenTransfer(undefined, b.id, undefined, `Pago ${b.name || b.category}`);
+      handleOpenTransfer(undefined, b.id, undefined, t('default_pay_card_title', { name: b.name || b.category }));
       return;
     }
     if (b.accountType === 'loan') {
@@ -2347,12 +2370,12 @@ export default function App() {
         setPayLoanQuotaState({ loan: b, quota: nextDue });
         return;
       }
-      handleOpenTransfer(undefined, b.id, undefined, `Abono Capital ${b.name || b.category}`);
+      handleOpenTransfer(undefined, b.id, undefined, t('default_pay_loan_principal_title', { name: b.name || b.category }));
       return;
     }
     const name = b.name || b.category;
     setDefaultTxType('expense');
-    setNewTxTitle(`Payment - ${name}`);
+    setNewTxTitle(t('default_payment_prefix', { name }));
     setNewTxCategory(b.category || 'Expense');
     setNewTxBudgetId(b.id);
     setNewTxIsLoanPayment(false);
@@ -2396,12 +2419,12 @@ export default function App() {
       {
         id,
         userId: firebaseUser.uid,
-        title: 'Cargo por Sobregiro / Overdraft',
+        title: t('default_card_overdraft_title', { card: target.name || target.category }),
         amount: cleanAmount,
         type: 'expense',
         category: 'Bank Fees',
         date: txDate.slice(0, 20),
-        notes: 'Cargo por sobregiro ya reflejado en el balance usado de la tarjeta.',
+        notes: t('default_card_overdraft_notes'),
         budgetId: target.id.slice(0, 50),
         statementCycle: resolvedCycleKey.slice(0, 20)
       },
@@ -2412,7 +2435,7 @@ export default function App() {
     try {
       await setDoc(doc(db, 'transactions', id), newTx);
     } catch (err) {
-      reportNonFatalFirestoreError(err, OperationType.CREATE, `transactions/${id}`, 'Could not record overdraft charge.');
+      reportNonFatalFirestoreError(err, OperationType.CREATE, `transactions/${id}`, t('err_record_overdraft_failed'));
       return;
     }
 
@@ -2421,7 +2444,7 @@ export default function App() {
         await updateDoc(doc(db, 'budgets', target.id), { openingBalance: 0 });
         setBudgets(prev => prev.map(b => (b.id === target.id ? { ...b, openingBalance: 0 } : b)));
       } catch (err) {
-        reportNonFatalFirestoreError(err, OperationType.UPDATE, `budgets/${target.id}`, 'Could not clear card opening balance.');
+        reportNonFatalFirestoreError(err, OperationType.UPDATE, `budgets/${target.id}`, t('err_clear_card_opening'));
       }
     }
 
@@ -2447,7 +2470,7 @@ export default function App() {
         await persistBudgetsOrder(remaining);
       }
     } catch (err) {
-      reportNonFatalFirestoreError(err, OperationType.DELETE, `budgets/${id}`, 'Could not delete account or budget.');
+      reportNonFatalFirestoreError(err, OperationType.DELETE, `budgets/${id}`, t('err_delete_budget_db'));
     }
   };
 
@@ -2523,7 +2546,7 @@ export default function App() {
       await updateDoc(doc(db, 'budgets', budgetId), { installments: nextInstallments });
       setBudgets(prev => prev.map(b => (b.id === budgetId ? updatedBudget : b)));
     } catch (err) {
-      reportNonFatalFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`, 'Could not update card installments.');
+      reportNonFatalFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`, t('err_update_installments'));
     }
   };
 
@@ -2532,7 +2555,7 @@ export default function App() {
       <div className="flex h-screen bg-[#F3F4F6] dark:bg-[#0B0B0D] text-[#0E0E11] dark:text-[#F4F4F6] items-center justify-center antialiased">
         <div className="flex flex-col items-center gap-3">
           <div className="w-8 h-8 border-[3px] border-[#B9CEE8] border-t-transparent rounded-full animate-spin" />
-          <span className="text-xs text-[#6B7280] dark:text-[#8C8E96] font-medium">Loading ledger...</span>
+          <span className="text-xs text-[#6B7280] dark:text-[#8C8E96] font-medium">{t('app_loading_ledger')}</span>
         </div>
       </div>
     );
@@ -2541,7 +2564,31 @@ export default function App() {
   if (!firebaseUser) {
     return (
       <div className="flex min-h-screen bg-[#F3F4F6] dark:bg-[#0B0B0D] text-[#0E0E11] dark:text-[#F4F4F6] antialiased items-center justify-center p-6">
-        <div className="max-w-md w-full bg-white dark:bg-[#17171A] border border-black/[0.08] dark:border-white/[0.08] rounded-[24px] p-8 sm:p-10 text-center space-y-6">
+        <div className="max-w-md w-full bg-white dark:bg-[#17171A] border border-black/[0.08] dark:border-white/[0.08] rounded-[24px] p-8 sm:p-10 text-center space-y-6 relative">
+          {/* Quick EN | ES Language Switcher on Sign-In */}
+          <div className="flex justify-end">
+            <div
+              className="inline-flex items-center p-0.5 rounded-full bg-black/[0.04] dark:bg-white/[0.06] border border-black/[0.08] dark:border-white/[0.1] text-[11px] font-semibold"
+              role="group"
+              aria-label={t('set_language_label')}
+            >
+              {(['en', 'es'] as const).map(lang => (
+                <button
+                  key={lang}
+                  type="button"
+                  onClick={() => setLanguage(lang)}
+                  className={`px-2.5 py-0.5 rounded-full transition cursor-pointer ${
+                    language === lang
+                      ? 'bg-[#0E0E11] text-white dark:bg-[#B9CEE8] dark:text-[#0E0E11]'
+                      : 'text-[#6B7280] dark:text-[#8C8E96] hover:text-[#0E0E11] dark:hover:text-white'
+                  }`}
+                >
+                  {lang.toUpperCase()}
+                </button>
+              ))}
+            </div>
+          </div>
+
           {/* Clean geometric architectural emblem (no AI / Google icons) */}
           <div className="mx-auto flex items-center justify-center">
             <svg width="56" height="40" viewBox="0 0 56 40" fill="none" aria-hidden="true">
@@ -2553,13 +2600,13 @@ export default function App() {
 
           <div className="space-y-2">
             <span className="text-[11px] uppercase tracking-[0.12em] font-semibold text-[#6B7280] dark:text-[#8C8E96] block">
-              Personal Finance Workspace
+              {t('app_signin_eyebrow')}
             </span>
             <h1 className="text-3xl font-semibold tracking-[-0.03em] text-[#0E0E11] dark:text-white">
               Balance &amp; Ledger
             </h1>
             <p className="text-xs text-[#6B7280] dark:text-[#8C8E96] leading-relaxed max-w-xs mx-auto">
-              Private multi-account ledger, credit cycle tracking, cashflow breakdown, and statement reconciliation.
+              {t('app_signin_desc')}
             </p>
           </div>
 
@@ -2579,7 +2626,7 @@ export default function App() {
             ) : (
               <KeyRound className="w-4 h-4" />
             )}
-            <span>{isLoggingIn ? 'Signing in...' : 'Sign in to Workspace'}</span>
+            <span>{isLoggingIn ? t('app_signing_in') : t('app_signin_cta')}</span>
           </button>
         </div>
       </div>
@@ -2587,11 +2634,11 @@ export default function App() {
   }
 
   const navItems: Array<{ id: 'dashboard' | 'stats' | 'budgets' | 'transactions' | 'settings'; label: string }> = [
-    { id: 'dashboard', label: 'Overview' },
-    { id: 'stats', label: 'Monthly Stats' },
-    { id: 'budgets', label: 'Accounts' },
-    { id: 'transactions', label: 'Transactions' },
-    { id: 'settings', label: 'Settings' }
+    { id: 'dashboard', label: t('nav_overview') },
+    { id: 'stats', label: t('nav_monthly_stats') },
+    { id: 'budgets', label: t('nav_accounts') },
+    { id: 'transactions', label: t('nav_transactions') },
+    { id: 'settings', label: t('nav_settings') }
   ];
 
   const openNewTransaction = (type: 'income' | 'expense') => {
@@ -2615,7 +2662,7 @@ export default function App() {
               type="button"
               onClick={() => setActiveTab('dashboard')}
               className="flex items-center gap-2.5 shrink-0 group cursor-pointer"
-              title="Balance & Ledger Overview"
+              title={t('header_logo_title')}
             >
               <svg width="34" height="24" viewBox="0 0 34 24" fill="none" aria-hidden="true">
                 <circle
@@ -2629,7 +2676,7 @@ export default function App() {
                 <circle cx="22" cy="12" r="3" fill="#0E0E11" />
               </svg>
               <span className="text-sm font-semibold tracking-[-0.02em] text-[#0E0E11] dark:text-white hidden sm:inline">
-                Balance
+                {t('header_brand_short')}
               </span>
             </button>
 
@@ -2657,17 +2704,17 @@ export default function App() {
             </nav>
           </div>
 
-          {/* Right: Month Scope, Theme Toggle, Profile */}
+          {/* Right: Month Scope, Language Toggle, Theme Toggle, Profile */}
           <div className="flex items-center gap-2.5 shrink-0">
             <div className="flex items-center gap-1.5 bg-white dark:bg-[#17171A] border border-black/[0.08] dark:border-white/[0.1] rounded-full px-3 py-1.5 text-xs whitespace-nowrap">
               <Calendar className="w-3.5 h-3.5 text-[#6B7280] dark:text-[#8C8E96] shrink-0" />
               <select
                 value={globalSelectedMonth}
                 onChange={e => setGlobalSelectedMonth(e.target.value)}
-                aria-label="Filter Month"
+                aria-label={t('header_filter_month')}
                 className="bg-transparent text-[#0E0E11] dark:text-white focus:outline-none cursor-pointer font-medium tabular-nums text-xs"
               >
-                <option value="All" className="bg-white dark:bg-[#17171A] text-[#0E0E11] dark:text-white">All Months</option>
+                <option value="All" className="bg-white dark:bg-[#17171A] text-[#0E0E11] dark:text-white">{t('header_all_months')}</option>
                 {allMonthsList.map(m => (
                   <option key={m.key} value={m.key} className="bg-white dark:bg-[#17171A] text-[#0E0E11] dark:text-white">
                     {m.name}
@@ -2676,11 +2723,33 @@ export default function App() {
               </select>
             </div>
 
+            <div
+              className="flex items-center p-0.5 rounded-full bg-white dark:bg-[#17171A] border border-black/[0.08] dark:border-white/[0.1] text-[10px] font-semibold shrink-0"
+              role="group"
+              aria-label={t('set_language_label')}
+            >
+              {(['en', 'es'] as const).map(lang => (
+                <button
+                  key={lang}
+                  type="button"
+                  onClick={() => setLanguage(lang)}
+                  title={lang === 'en' ? t('common_switch_to_en') : t('common_switch_to_es')}
+                  className={`px-2 py-1 rounded-full transition cursor-pointer ${
+                    language === lang
+                      ? 'bg-[#0E0E11] text-white dark:bg-[#B9CEE8] dark:text-[#0E0E11]'
+                      : 'text-[#6B7280] dark:text-[#8C8E96] hover:text-[#0E0E11] dark:hover:text-white'
+                  }`}
+                >
+                  {lang.toUpperCase()}
+                </button>
+              ))}
+            </div>
+
             <button
               type="button"
               onClick={() => setTheme(prev => (prev === 'light' ? 'dark' : 'light'))}
-              title={theme === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode'}
-              aria-label={theme === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode'}
+              title={theme === 'light' ? t('header_switch_dark') : t('header_switch_light')}
+              aria-label={theme === 'light' ? t('header_switch_dark') : t('header_switch_light')}
               className="w-8 h-8 rounded-full bg-white hover:bg-black/[0.04] dark:bg-[#17171A] dark:hover:bg-white/[0.08] border border-black/[0.08] dark:border-white/[0.1] flex items-center justify-center text-[#0E0E11] dark:text-white transition bento-press cursor-pointer shrink-0"
             >
               {theme === 'light' ? (
@@ -2694,13 +2763,13 @@ export default function App() {
               type="button"
               onClick={() => setActiveTab('settings')}
               className="flex items-center gap-2 pl-1.5 pr-2.5 py-1 rounded-full hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition cursor-pointer"
-              title="Account Settings"
+              title={t('nav_settings')}
             >
               <span className="w-7 h-7 rounded-full bg-[#0E0E11] text-white dark:bg-white dark:text-[#0E0E11] flex items-center justify-center text-xs font-bold shrink-0">
                 {(currentUserProfile?.name || firebaseUser?.displayName || 'U').slice(0, 1).toUpperCase()}
               </span>
               <span className="text-xs font-medium text-[#0E0E11] dark:text-[#F4F4F6] hidden sm:inline max-w-[110px] truncate">
-                {currentUserProfile?.name || firebaseUser?.displayName || 'Account'}
+                {currentUserProfile?.name || firebaseUser?.displayName || t('header_account_fallback')}
               </span>
               <ChevronDown className="w-3 h-3 text-[#6B7280] dark:text-[#8C8E96] hidden sm:inline" />
             </button>
@@ -2739,7 +2808,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setAppError(null)}
-            aria-label="Dismiss error"
+            aria-label={t('header_dismiss_error')}
             className="p-0.5 rounded-full hover:bg-white/20 transition shrink-0 cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -2753,16 +2822,16 @@ export default function App() {
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1">
             <h1 className="text-2xl sm:text-[32px] font-semibold tracking-[-0.03em] text-[#0E0E11] dark:text-white leading-tight">
-              {activeTab === 'dashboard' && 'General statistics'}
-              {activeTab === 'stats' && 'Monthly statistics'}
-              {activeTab === 'budgets' && 'Accounts & budgets'}
-              {activeTab === 'transactions' && 'Transactions ledger'}
-              {activeTab === 'settings' && 'Workspace settings'}
+              {activeTab === 'dashboard' && t('page_title_dashboard')}
+              {activeTab === 'stats' && t('page_title_stats')}
+              {activeTab === 'budgets' && t('page_title_budgets')}
+              {activeTab === 'transactions' && t('page_title_transactions')}
+              {activeTab === 'settings' && t('page_title_settings')}
             </h1>
             <p className="text-xs text-[#6B7280] dark:text-[#8C8E96] tabular-nums">
               {selectedMonthName}
-              {' · '}Inflows {currencySymbol}{selectedMonthStats.income.toLocaleString('en-US', { minimumFractionDigits: 2 })}
-              {' · '}Outflows {currencySymbol}{selectedMonthStats.expense.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+              {' · '}{t('header_inflows')} {currencySymbol}{selectedMonthStats.income.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+              {' · '}{t('header_outflows')} {currencySymbol}{selectedMonthStats.expense.toLocaleString('en-US', { minimumFractionDigits: 2 })}
             </p>
           </div>
 
@@ -2773,7 +2842,7 @@ export default function App() {
               onClick={() => openNewTransaction('expense')}
               className="px-3.5 py-1.5 rounded-full text-xs font-medium border border-black/[0.14] dark:border-white/[0.16] text-[#0E0E11] dark:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.07] transition flex items-center gap-1.5 bento-press cursor-pointer whitespace-nowrap"
             >
-              <Plus className="w-3.5 h-3.5" /> Expense
+              <Plus className="w-3.5 h-3.5" /> {t('common_expense')}
             </button>
 
             <button
@@ -2781,7 +2850,7 @@ export default function App() {
               onClick={() => openNewTransaction('income')}
               className="px-3.5 py-1.5 rounded-full text-xs font-medium border border-black/[0.14] dark:border-white/[0.16] text-[#0E0E11] dark:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.07] transition flex items-center gap-1.5 bento-press cursor-pointer whitespace-nowrap"
             >
-              <Plus className="w-3.5 h-3.5" /> Income
+              <Plus className="w-3.5 h-3.5" /> {t('common_income')}
             </button>
 
             {budgets.length >= 2 && (
@@ -2790,7 +2859,7 @@ export default function App() {
                 onClick={() => handleOpenTransfer()}
                 className="px-3.5 py-1.5 rounded-full text-xs font-medium border border-black/[0.14] dark:border-white/[0.16] text-[#0E0E11] dark:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.07] transition flex items-center gap-1.5 bento-press cursor-pointer whitespace-nowrap"
               >
-                <ArrowRightLeft className="w-3.5 h-3.5" /> Transfer
+                <ArrowRightLeft className="w-3.5 h-3.5" /> {t('common_transfer')}
               </button>
             )}
 
@@ -2799,7 +2868,7 @@ export default function App() {
               onClick={() => setIsUploadStatementOpen(true)}
               className="px-3.5 py-1.5 rounded-full text-xs font-medium border border-black/[0.14] dark:border-white/[0.16] text-[#0E0E11] dark:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.07] transition flex items-center gap-1.5 bento-press cursor-pointer whitespace-nowrap"
             >
-              <Upload className="w-3.5 h-3.5" /> Import Statement
+              <Upload className="w-3.5 h-3.5" /> {t('header_import_statement_btn')}
             </button>
           </div>
         </div>
@@ -2967,7 +3036,7 @@ export default function App() {
           try {
             await setDoc(doc(db, 'transactions', id), stripUndefined(enrichedTx));
           } catch (err) {
-            reportAndThrowFirestoreError(err, OperationType.CREATE, `transactions/${id}`, 'Could not save transaction.');
+            reportAndThrowFirestoreError(err, OperationType.CREATE, `transactions/${id}`, t('err_save_tx'));
           }
           if (touchedIds.length > 0) {
             await persistTouchedBudgets(touchedIds, nextBudgets);
@@ -3042,7 +3111,7 @@ export default function App() {
           try {
             await updateDoc(doc(db, 'transactions', txId), buildTxUpdatePatch(editingTx, applied.enrichedTx));
           } catch (err) {
-            reportAndThrowFirestoreError(err, OperationType.UPDATE, `transactions/${txId}`, 'Could not update transaction.');
+            reportAndThrowFirestoreError(err, OperationType.UPDATE, `transactions/${txId}`, t('err_update_tx_failed'));
           }
           if (allTouched.length > 0) {
             await persistTouchedBudgets(allTouched, applied.nextBudgets);
@@ -3124,7 +3193,7 @@ export default function App() {
               newBudget
             ]);
           } catch (err) {
-            reportAndThrowFirestoreError(err, OperationType.CREATE, `budgets/${id}`, 'Could not create account or budget.');
+            reportAndThrowFirestoreError(err, OperationType.CREATE, `budgets/${id}`, t('err_create_budget'));
           }
         }}
       />
@@ -3185,7 +3254,7 @@ export default function App() {
               setBudgets(prev => prev.map(b => (b.id === budgetId ? mergedCollabBudget : b)));
               setEditingBudget(null);
             } catch (err) {
-              reportAndThrowFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`, 'Could not save shared account changes.');
+              reportAndThrowFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`, t('err_save_shared_budget'));
             }
             return;
           }
@@ -3286,7 +3355,7 @@ export default function App() {
             }
             setEditingBudget(null);
           } catch (err) {
-            reportAndThrowFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`, 'Could not save account changes.');
+            reportAndThrowFirestoreError(err, OperationType.UPDATE, `budgets/${budgetId}`, t('err_save_budget'));
           }
         }}
       />

@@ -37,6 +37,8 @@ import {
   getTransactionExpenseCategory,
   calculateCreditCardCycleSummary
 } from '../utils/financeMath';
+import { useTranslation } from '../i18n/LanguageContext';
+import { capitalizeFirst } from '../i18n/translations';
 
 export interface Transaction {
   id: string;
@@ -138,6 +140,7 @@ export default function DashboardPage({
   onOpenLinkTransfer,
   selectedMonth
 }: DashboardPageProps) {
+  const { language, locale, t, tCat } = useTranslation();
   const fullLedgerTransactions = allTransactions || transactions;
   const activeFxRate = fxRateUsdToDop > 0 ? fxRateUsdToDop : 60.5;
   const [currencySegment, setCurrencySegment] = useState<'All' | 'DOP' | 'USD'>('All');
@@ -241,12 +244,12 @@ export default function DashboardPage({
   // 3. Chart timeline data converted to active currency segment
   const convertedChartData = useMemo(() => {
     return monthlyChartData.map(pt => ({
-      name: pt.name || pt.date || 'Month',
+      name: pt.name || pt.date || t('dash_month_fallback'),
       income: Number(((pt.income || 0) * fxMultiplier).toFixed(2)),
       expense: Number(((pt.expense || 0) * fxMultiplier).toFixed(2)),
       cashflow: Number(((pt.cashflow || 0) * fxMultiplier).toFixed(2))
     }));
-  }, [monthlyChartData, fxMultiplier]);
+  }, [monthlyChartData, fxMultiplier, t]);
 
   // 4. Vertical Pill Equalizer Bars for Ice Periwinkle Card (11 real periods or days)
   const equalizerBars = useMemo(() => {
@@ -274,7 +277,7 @@ export default function DashboardPage({
 
     // Group active transactions into 11 3-day buckets across month (Days 1-3, 4-6, ..., 28-31)
     const buckets = Array.from({ length: slots }, (_, i) => ({
-      label: `Days ${i * 3 + 1}-${Math.min(31, (i + 1) * 3)}`,
+      label: t('dash_days_range', { from: i * 3 + 1, to: Math.min(31, (i + 1) * 3) }),
       value: 0,
       ratio: 0
     }));
@@ -291,7 +294,7 @@ export default function DashboardPage({
       ...b,
       ratio: b.value > 0 ? Math.max(0.16, b.value / maxB) : 0
     }));
-  }, [convertedChartData, transactions, budgets, fxMultiplier]);
+  }, [convertedChartData, transactions, budgets, fxMultiplier, t]);
 
   // 5. Dot-Matrix Stacked Column Data for Blush Lilac Card (16 columns from real spending & credit charges)
   const dotMatrixColumns = useMemo(() => {
@@ -331,9 +334,9 @@ export default function DashboardPage({
         : 0;
     const maxBar = Math.max(1, currExp, prevExp);
     const formatShortMonth = (ym?: string) => {
-      if (!ym || !/^\d{4}-\d{2}$/.test(ym)) return ym || 'Prev';
+      if (!ym || !/^\d{4}-\d{2}$/.test(ym)) return ym || t('dash_prev_fallback');
       const [y, m] = ym.split('-').map(Number);
-      return new Date(y, m - 1, 1).toLocaleString('en-US', { month: 'short' });
+      return capitalizeFirst(new Date(y, m - 1, 1).toLocaleString(locale, { month: 'short' }));
     };
     return {
       currVal: currExp,
@@ -342,9 +345,9 @@ export default function DashboardPage({
       currHeightPct: Math.max(24, Math.round((currExp / maxBar) * 100)),
       prevHeightPct: prevExp > 0 ? Math.max(24, Math.round((prevExp / maxBar) * 100)) : 28,
       currLabel: formatShortMonth(curr?.name || (selectedMonth && selectedMonth !== 'All' ? selectedMonth : currentCalendarMonth)),
-      prevLabel: formatShortMonth(prev?.name || 'Prior')
+      prevLabel: formatShortMonth(prev?.name || t('dash_prior_fallback'))
     };
-  }, [convertedChartData, totalExpense, fxMultiplier, selectedMonth, currentCalendarMonth]);
+  }, [convertedChartData, totalExpense, fxMultiplier, selectedMonth, currentCalendarMonth, locale, t]);
 
   // 7. Inflow / Outflow Ratio & Savings Rate
   const { incomeSharePct, expenseSharePct, savingsRatePct } = useMemo(() => {
@@ -398,7 +401,7 @@ export default function DashboardPage({
             <div className="space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-[#0E0E11]/75">
-                  Net liquid cash
+                  {t('dash_net_liquid_cash')}
                 </span>
                 <div className="flex items-center gap-1.5">
                   <div className="flex items-center p-0.5 rounded-full bg-[#0E0E11]/10 text-[10px] font-semibold">
@@ -413,7 +416,7 @@ export default function DashboardPage({
                             : 'text-[#0E0E11]/70 hover:text-[#0E0E11]'
                         }`}
                       >
-                        {seg === 'DOP' ? 'RD$' : seg === 'USD' ? 'US$' : 'All'}
+                        {seg === 'DOP' ? 'RD$' : seg === 'USD' ? 'US$' : t('common_all')}
                       </button>
                     ))}
                   </div>
@@ -426,7 +429,10 @@ export default function DashboardPage({
                   {formatCompactMetric(netLiquidCash * fxMultiplier, displaySymbol)}
                 </div>
                 <div className="text-[11px] font-medium text-[#0E0E11]/70 mt-2 tabular-nums">
-                  Full balance {formatAmt(netLiquidCash)} · Net flow {totalIncome - totalExpense >= 0 ? '+' : ''}{formatAmt(totalIncome - totalExpense)}
+                  {t('dash_full_balance_net_flow', {
+                    bal: formatAmt(netLiquidCash),
+                    flow: `${totalIncome - totalExpense >= 0 ? '+' : ''}${formatAmt(totalIncome - totalExpense)}`
+                  })}
                 </div>
               </div>
             </div>
@@ -454,9 +460,9 @@ export default function DashboardPage({
                 })}
               </div>
               <div className="flex items-center justify-between text-[10px] text-[#0E0E11]/55 font-medium pt-2.5 tabular-nums">
-                <span>{equalizerBars.find(b => b.label)?.label || 'Start'}</span>
-                <span>Activity cadence</span>
-                <span>{equalizerBars[equalizerBars.length - 1]?.label || 'Latest'}</span>
+                <span>{equalizerBars.find(b => b.label)?.label || t('dash_start')}</span>
+                <span>{t('dash_activity_cadence')}</span>
+                <span>{equalizerBars[equalizerBars.length - 1]?.label || t('dash_latest')}</span>
               </div>
             </div>
           </div>
@@ -469,7 +475,7 @@ export default function DashboardPage({
             <div className="space-y-4">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-medium text-[#6B7280] dark:text-[#8C8E96]">
-                  Top spending categories
+                  {t('dash_top_spending_cats')}
                 </span>
                 <span className="text-[11px] text-[#6B7280] dark:text-[#8C8E96] tabular-nums">
                   {formatCompactMetric(totalExpense * fxMultiplier, displaySymbol)}
@@ -484,7 +490,7 @@ export default function DashboardPage({
                       <div key={cat.name} className="space-y-1.5">
                         <div className="flex items-center justify-between gap-3 text-xs">
                           <span className="text-[#0E0E11] dark:text-[#F4F4F6] font-medium truncate">
-                            {cat.name}
+                            {tCat(cat.name)}
                           </span>
                           <span className="font-semibold text-[#0E0E11] dark:text-white font-mono-num shrink-0">
                             {formatCompactMetric(cat.value * fxMultiplier, displaySymbol)}
@@ -502,7 +508,7 @@ export default function DashboardPage({
                 </div>
               ) : (
                 <div className="py-6 text-xs text-[#6B7280] dark:text-[#8C8E96]">
-                  No expenses recorded for this period.
+                  {t('dash_no_expenses_period')}
                 </div>
               )}
             </div>
@@ -511,9 +517,9 @@ export default function DashboardPage({
               <span className="text-xs text-[#6B7280] dark:text-[#8C8E96] tabular-nums">
                 {allCategories.length > 3
                   ? showAllCategories
-                    ? `Showing top ${displayedCategories.length}`
-                    : `+${allCategories.length - 3} more`
-                  : `${allCategories.length} categories`}
+                    ? t('dash_showing_top', { count: displayedCategories.length })
+                    : t('dash_more_count', { count: allCategories.length - 3 })
+                  : t('dash_categories_count', { count: allCategories.length })}
               </span>
               {allCategories.length > 3 ? (
                 <button
@@ -521,7 +527,7 @@ export default function DashboardPage({
                   onClick={() => setShowAllCategories(v => !v)}
                   className="px-4 py-1.5 rounded-full text-xs font-medium border border-black/[0.16] dark:border-white/[0.2] text-[#0E0E11] dark:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.08] transition cursor-pointer"
                 >
-                  {showAllCategories ? 'Show fewer' : 'View all categories'}
+                  {showAllCategories ? t('dash_show_fewer') : t('dash_view_all_cats')}
                 </button>
               ) : onNavigateTransactions ? (
                 <button
@@ -529,7 +535,7 @@ export default function DashboardPage({
                   onClick={onNavigateTransactions}
                   className="px-4 py-1.5 rounded-full text-xs font-medium border border-black/[0.16] dark:border-white/[0.2] text-[#0E0E11] dark:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.08] transition cursor-pointer"
                 >
-                  View ledger
+                  {t('dash_view_ledger')}
                 </button>
               ) : null}
             </div>
@@ -539,7 +545,7 @@ export default function DashboardPage({
           <div className="bento-card p-6 flex flex-col justify-between min-h-[215px]">
             <div>
               <span className="text-xs font-medium text-[#6B7280] dark:text-[#8C8E96] block">
-                Spending vs prior month
+                {t('dash_spending_vs_prior')}
               </span>
               <div className="flex items-baseline gap-2 mt-1.5">
                 <span className="text-3xl sm:text-4xl font-semibold tracking-[-0.04em] text-[#0E0E11] dark:text-white font-mono-num">
@@ -547,7 +553,7 @@ export default function DashboardPage({
                   {monthComparison.pctDelta.toFixed(1)}%
                 </span>
                 <span className="text-[11px] text-[#6B7280] dark:text-[#8C8E96] tabular-nums">
-                  {formatCompactMetric(monthComparison.currVal, displaySymbol)} this cycle
+                  {t('dash_this_cycle_amt', { amount: formatCompactMetric(monthComparison.currVal, displaySymbol) })}
                 </span>
               </div>
             </div>
@@ -589,14 +595,14 @@ export default function DashboardPage({
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <span className="text-xs font-medium text-[#0E0E11]/75">
-                  Credit utilization
+                  {t('dash_credit_utilization')}
                 </span>
                 <div className="flex items-center gap-3 text-[10px] font-medium text-[#0E0E11]/75">
                   <span className="flex items-center gap-1">
-                    <span className="w-1.5 h-1.5 rounded-full bg-[#0E0E11]/30" /> First half
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#0E0E11]/30" /> {t('dash_first_half')}
                   </span>
                   <span className="flex items-center gap-1">
-                    <span className="w-1.5 h-1.5 rounded-full bg-[#0E0E11]" /> Recent
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#0E0E11]" /> {t('dash_recent')}
                   </span>
                 </div>
               </div>
@@ -606,13 +612,13 @@ export default function DashboardPage({
                   {creditUtilizationPct}%
                 </span>
                 <span className="text-xs font-semibold text-[#0E0E11]/80 font-mono-num">
-                  {formatAmt(totalCreditExposure)} used
+                  {t('dash_used_suffix', { amount: formatAmt(totalCreditExposure) })}
                 </span>
               </div>
               <span className="text-[11px] text-[#0E0E11]/65 block">
                 {creditAccountsCount > 0
-                  ? `${creditAccountsCount} credit/loan line(s) · Cap ${formatCompactMetric(totalCreditCapacity * fxMultiplier, displaySymbol)}`
-                  : 'No credit cards or loans linked'}
+                  ? t('dash_credit_lines_cap', { count: creditAccountsCount, cap: formatCompactMetric(totalCreditCapacity * fxMultiplier, displaySymbol) })
+                  : t('dash_no_credit_linked')}
               </span>
             </div>
 
@@ -623,7 +629,7 @@ export default function DashboardPage({
                   <div
                     key={col.index}
                     className="flex flex-col-reverse items-center gap-[3px]"
-                    title={`Day ~${col.label}: ${displaySymbol}${(col.value * fxMultiplier).toLocaleString('en-US', { minimumFractionDigits: 2 })}`}
+                    title={`${t('dash_day_approx', { day: col.label })}: ${displaySymbol}${(col.value * fxMultiplier).toLocaleString('en-US', { minimumFractionDigits: 2 })}`}
                   >
                     {Array.from({ length: col.dots }, (_, dIdx) => (
                       <span
@@ -641,10 +647,10 @@ export default function DashboardPage({
                 ))}
               </div>
               <div className="flex items-center justify-between text-[10px] font-medium text-[#0E0E11]/65 pt-3 tabular-nums">
-                <span>Day 1</span>
-                <span>Day 10</span>
-                <span>Day 20</span>
-                <span>Day 30</span>
+                <span>{t('dash_day_num', { day: 1 })}</span>
+                <span>{t('dash_day_num', { day: 10 })}</span>
+                <span>{t('dash_day_num', { day: 20 })}</span>
+                <span>{t('dash_day_num', { day: 30 })}</span>
               </div>
             </div>
           </div>
@@ -655,7 +661,7 @@ export default function DashboardPage({
             <div className="bento-card p-5 flex flex-col justify-between space-y-4">
               <div>
                 <span className="text-xs text-[#6B7280] dark:text-[#8C8E96] block">
-                  Monthly retention rate
+                  {t('dash_retention_rate_label')}
                 </span>
                 <span className="text-2xl font-semibold text-[#0E0E11] dark:text-white font-mono-num block mt-1">
                   {savingsRatePct >= 0 ? `+${savingsRatePct}%` : `${savingsRatePct}%`}
@@ -685,20 +691,20 @@ export default function DashboardPage({
             {/* Income vs Expense Ratio Split */}
             <div className="bento-card p-5 flex flex-col justify-between space-y-4">
               <span className="text-xs text-[#6B7280] dark:text-[#8C8E96] block">
-                Cashflow composition
+                {t('dash_cashflow_composition')}
               </span>
               <div className="flex items-baseline justify-between gap-2">
                 <div>
                   <span className="text-2xl font-semibold text-[#0E0E11] dark:text-white font-mono-num">
                     {incomeSharePct}%
                   </span>
-                  <span className="text-[11px] text-[#6B7280] dark:text-[#8C8E96] ml-1">in</span>
+                  <span className="text-[11px] text-[#6B7280] dark:text-[#8C8E96] ml-1">{t('dash_in_short')}</span>
                 </div>
                 <div>
                   <span className="text-2xl font-semibold text-[#0E0E11] dark:text-white font-mono-num">
                     {expenseSharePct}%
                   </span>
-                  <span className="text-[11px] text-[#6B7280] dark:text-[#8C8E96] ml-1">out</span>
+                  <span className="text-[11px] text-[#6B7280] dark:text-[#8C8E96] ml-1">{t('dash_out_short')}</span>
                 </div>
               </div>
             </div>
@@ -711,10 +717,10 @@ export default function DashboardPage({
         <div className="flex items-center justify-between gap-3">
           <div>
             <span className="text-[11px] uppercase tracking-[0.08em] font-semibold text-[#6B7280] dark:text-[#8C8E96] block">
-              Wallet &amp; Accounts
+              {t('dash_wallet_eyebrow')}
             </span>
             <h3 className="text-lg font-semibold tracking-[-0.02em] text-[#0E0E11] dark:text-white">
-              Connected Cards, Banks &amp; Budgets
+              {t('dash_wallet_heading')}
             </h3>
           </div>
           <div className="flex items-center gap-2">
@@ -724,7 +730,7 @@ export default function DashboardPage({
                 onClick={onNavigateBudgets}
                 className="px-3.5 py-1.5 rounded-full text-xs font-medium border border-black/[0.14] dark:border-white/[0.16] text-[#0E0E11] dark:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.07] transition cursor-pointer"
               >
-                Manage All
+                {t('dash_manage_all')}
               </button>
             )}
             {onOpenAddBudget && (
@@ -733,7 +739,7 @@ export default function DashboardPage({
                 onClick={onOpenAddBudget}
                 className="px-3.5 py-1.5 rounded-full text-xs font-semibold bg-[#0E0E11] text-white dark:bg-[#B9CEE8] dark:text-[#0E0E11] hover:opacity-90 transition flex items-center gap-1.5 cursor-pointer"
               >
-                <Plus className="w-3.5 h-3.5" /> Add Account
+                <Plus className="w-3.5 h-3.5" /> {t('dash_add_account')}
               </button>
             )}
           </div>
@@ -822,7 +828,7 @@ export default function DashboardPage({
                 ? calculateCardInstallmentsSummary(b.installments)
                 : { activeCount: 0, monthlyQuotaTotal: 0, remainingCommittedTotal: 0 };
               const softCapEval = isCredit
-                ? evaluateCreditCardSoftCap(cardCycleCharges + cardCycleUnlisted, b.softCap)
+                ? evaluateCreditCardSoftCap(cardCycleCharges + cardCycleUnlisted, b.softCap, language)
                 : { hasSoftCap: false, softCap: 0, cycleSpent: 0, pct: 0, level: 'none' as const, remainingToCap: 0, label: '' };
               const remainingCardLimit = isCredit
                 ? Math.max(0, limit - used - installmentSummary.remainingCommittedTotal)
@@ -853,18 +859,18 @@ export default function DashboardPage({
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="text-[11px] uppercase tracking-[0.06em] font-semibold text-[#6B7280] dark:text-[#8C8E96]">
                           {isCredit
-                            ? 'Credit Card'
+                            ? t('dash_type_credit')
                             : isLoan
-                            ? 'Loan Facility'
+                            ? t('dash_type_loan')
                             : isBank
-                            ? 'Bank Account'
+                            ? t('dash_type_bank')
                             : isDebit
-                            ? 'Debit Account'
-                            : 'Budget Envelope'}
+                            ? t('dash_type_debit')
+                            : t('dash_type_budget')}
                         </span>
                         {b.sharedWithEmails && b.sharedWithEmails.length > 0 && (
                           <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-[#0071E3]/10 text-[#0071E3] dark:bg-[#B9CEE8]/15 dark:text-[#B9CEE8]">
-                            Shared
+                            {t('common_shared')}
                           </span>
                         )}
                       </div>
@@ -894,10 +900,10 @@ export default function DashboardPage({
                   <div className="space-y-1.5">
                     <span className="text-[11px] text-[#6B7280] dark:text-[#8C8E96] block">
                       {isCredit || isLoan
-                        ? 'Current Balance Used'
+                        ? t('dash_bal_used_label')
                         : isStandard
-                        ? 'Monthly Spent'
-                        : 'Available Balance'}
+                        ? t('dash_monthly_spent_label')
+                        : t('dash_available_bal_label')}
                     </span>
                     <div className="text-2xl font-semibold text-[#0E0E11] dark:text-white font-mono-num tracking-tight">
                       {formatAmt(isCredit || isLoan ? used : isStandard ? standardSpent : Number(b.accountBalance) || 0)}
@@ -908,7 +914,7 @@ export default function DashboardPage({
                         <span className="text-emerald-600 dark:text-emerald-400">+{formatAmt(liquidInflows)}</span>
                         <span className="text-rose-600 dark:text-rose-400">-{formatAmt(liquidOutflows)}</span>
                         <span className="font-semibold text-[#0E0E11] dark:text-white">
-                          Net {liquidInflows - liquidOutflows >= 0 ? '+' : '-'}{formatAmt(Math.abs(liquidInflows - liquidOutflows))}
+                          {t('dash_net_label')} {liquidInflows - liquidOutflows >= 0 ? '+' : '-'}{formatAmt(Math.abs(liquidInflows - liquidOutflows))}
                         </span>
                       </div>
                     )}
@@ -917,24 +923,24 @@ export default function DashboardPage({
                       <div className="space-y-0.5 pt-0.5">
                         <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-[#6B7280] dark:text-[#8C8E96] tabular-nums">
                           <span>
-                            Ciclo {cycleInfo.periodLabel}:{' '}
+                            {t('dash_cycle_line', { period: cycleInfo.periodLabel })}{' '}
                             <strong className="text-[#0E0E11] dark:text-white">
                               {formatAmt(cardCycleCharges + cardCycleUnlisted)}
                             </strong>
                           </span>
                           <span className="text-[10px]">
-                            Corte {formatShortIsoDate(cycleInfo.cutoffDate)}
-                            {cycleInfo.dueDate ? ` · Pago ${formatShortIsoDate(cycleInfo.dueDate)}` : ''}
+                            {t('dash_cutoff_short', { date: formatShortIsoDate(cycleInfo.cutoffDate, language) })}
+                            {cycleInfo.dueDate ? ` · ${t('dash_due_short', { date: formatShortIsoDate(cycleInfo.dueDate, language) })}` : ''}
                           </span>
                         </div>
                         {cardCycleUnlisted > 0 && (
                           <div className="text-[10px] text-amber-600 dark:text-amber-400 tabular-nums">
-                            Incl. +{formatAmt(cardCycleUnlisted)} sobregiro / cargos adicionales
+                            {t('dash_incl_overdraft', { amount: formatAmt(cardCycleUnlisted) })}
                           </div>
                         )}
                         {cardPriorUnpaid > 0 && (
                           <div className="text-[10px] text-amber-600 dark:text-amber-400 font-medium tabular-nums">
-                            Ant. sin pagar: {formatAmt(cardPriorUnpaid)}
+                            {t('dash_prior_unpaid_short', { amount: formatAmt(cardPriorUnpaid) })}
                           </div>
                         )}
                       </div>
@@ -954,23 +960,28 @@ export default function DashboardPage({
                           {softCapEval.level !== 'safe' && <AlertTriangle className="w-3 h-3" />}
                           {softCapEval.label}
                         </span>
-                        <span className="text-[#6B7280] dark:text-[#8C8E96]">Tope: {formatAmt(softCapEval.softCap)}</span>
+                        <span className="text-[#6B7280] dark:text-[#8C8E96]">
+                          {t('dash_cap_short', { amount: formatAmt(softCapEval.softCap) })}
+                        </span>
                       </div>
                     )}
 
                     {isCredit && installmentSummary.activeCount > 0 && (
                       <div className="text-[10px] text-[#6B7280] dark:text-[#ECC7EC] tabular-nums flex items-center justify-between gap-2">
                         <span>
-                          Diferidos ({installmentSummary.activeCount}): {formatAmt(installmentSummary.monthlyQuotaTotal)}/mes
+                          {t('dash_deferred_short', {
+                            count: installmentSummary.activeCount,
+                            amount: formatAmt(installmentSummary.monthlyQuotaTotal)
+                          })}
                         </span>
-                        <span>Comprometido: {formatAmt(installmentSummary.remainingCommittedTotal)}</span>
+                        <span>{t('dash_committed_short', { amount: formatAmt(installmentSummary.remainingCommittedTotal) })}</span>
                       </div>
                     )}
 
                     {(isCredit || isStandard) && limit > 0 && (
                       <div className="flex items-center justify-between text-[11px] text-[#6B7280] dark:text-[#8C8E96] tabular-nums pt-0.5">
                         <span>
-                          {isCredit ? `Disp: ${formatAmt(remainingCardLimit)}` : `Limit: ${formatAmt(limit)}`}
+                          {isCredit ? t('dash_avail_short', { amount: formatAmt(remainingCardLimit) }) : t('dash_limit_short', { amount: formatAmt(limit) })}
                         </span>
                         <span
                           className={
@@ -979,7 +990,7 @@ export default function DashboardPage({
                               : 'text-[#0E0E11] dark:text-white font-medium'
                           }
                         >
-                          {utilization}% used
+                          {t('dash_pct_used', { pct: utilization })}
                         </span>
                       </div>
                     )}
@@ -1010,9 +1021,9 @@ export default function DashboardPage({
         ) : (
           <div className="bento-card p-10 text-center space-y-3">
             <Wallet className="w-8 h-8 text-[#6B7280] dark:text-[#8C8E96] mx-auto opacity-60" />
-            <h4 className="text-sm font-semibold text-[#0E0E11] dark:text-white">No Accounts or Budgets Yet</h4>
+            <h4 className="text-sm font-semibold text-[#0E0E11] dark:text-white">{t('dash_empty_wallets_title')}</h4>
             <p className="text-xs text-[#6B7280] dark:text-[#8C8E96] max-w-md mx-auto">
-              Add your bank accounts, credit cards, loans, or monthly category budgets to view live balances and utilization here.
+              {t('dash_empty_wallets_desc')}
             </p>
             {onOpenAddBudget && (
               <button
@@ -1020,7 +1031,7 @@ export default function DashboardPage({
                 onClick={onOpenAddBudget}
                 className="px-4 py-2 rounded-full text-xs font-semibold bg-[#0E0E11] text-white dark:bg-[#B9CEE8] dark:text-[#0E0E11] transition cursor-pointer"
               >
-                Create First Account / Budget
+                {t('dash_create_first_cta')}
               </button>
             )}
           </div>
@@ -1032,10 +1043,10 @@ export default function DashboardPage({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <span className="text-[11px] uppercase tracking-[0.08em] font-semibold text-[#6B7280] dark:text-[#8C8E96] block">
-              Timeline Analytics
+              {t('dash_timeline_eyebrow')}
             </span>
             <h4 className="text-lg font-semibold text-[#0E0E11] dark:text-white tracking-tight">
-              Financial Flow Dynamics
+              {t('dash_timeline_heading')}
             </h4>
           </div>
 
@@ -1052,7 +1063,7 @@ export default function DashboardPage({
                       : 'text-[#6B7280] dark:text-[#8C8E96] hover:text-[#0E0E11] dark:hover:text-white'
                   }`}
                 >
-                  {mode}
+                  {mode === 'Cashflow' ? t('dash_mode_cashflow') : mode === 'Expense' ? t('dash_mode_expense') : t('dash_mode_income')}
                 </button>
               ))}
             </div>
@@ -1062,7 +1073,7 @@ export default function DashboardPage({
               onClick={() => onOpenAddTx('expense')}
               className="px-3.5 py-1.5 rounded-full text-xs font-medium border border-black/[0.14] dark:border-white/[0.18] text-[#0E0E11] dark:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.08] transition flex items-center gap-1 cursor-pointer"
             >
-              <Plus className="w-3.5 h-3.5" /> Record
+              <Plus className="w-3.5 h-3.5" /> {t('dash_record_btn')}
             </button>
           </div>
         </div>
@@ -1089,7 +1100,7 @@ export default function DashboardPage({
                     <Area
                       type="monotone"
                       dataKey="income"
-                      name="Income"
+                      name={t('common_income')}
                       stroke="#B9CEE8"
                       strokeWidth={2}
                       fillOpacity={1}
@@ -1098,7 +1109,7 @@ export default function DashboardPage({
                     <Area
                       type="monotone"
                       dataKey="expense"
-                      name="Expense"
+                      name={t('common_expense')}
                       stroke="#ECC7EC"
                       strokeWidth={2}
                       fillOpacity={1}
@@ -1109,7 +1120,7 @@ export default function DashboardPage({
                   <Area
                     type="monotone"
                     dataKey="expense"
-                    name="Expense"
+                    name={t('common_expense')}
                     stroke="#ECC7EC"
                     strokeWidth={2}
                     fillOpacity={1}
@@ -1119,7 +1130,7 @@ export default function DashboardPage({
                   <Area
                     type="monotone"
                     dataKey="income"
-                    name="Income"
+                    name={t('common_income')}
                     stroke="#B9CEE8"
                     strokeWidth={2}
                     fillOpacity={1}
@@ -1130,7 +1141,7 @@ export default function DashboardPage({
             </ResponsiveContainer>
           ) : (
             <div className="h-full flex items-center justify-center text-xs text-[#6B7280] dark:text-[#8C8E96]">
-              Record transactions to visualize your monthly cashflow dynamics.
+              {t('dash_chart_empty')}
             </div>
           )}
         </div>
@@ -1141,17 +1152,17 @@ export default function DashboardPage({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <span className="text-[11px] uppercase tracking-[0.08em] font-semibold text-[#6B7280] dark:text-[#8C8E96] block">
-              Recent Activity
+              {t('dash_recent_activity')}
             </span>
             <h3 className="text-lg font-semibold tracking-[-0.02em] text-[#0E0E11] dark:text-white">
-              Activity Feed
+              {t('dash_activity_feed_heading')}
             </h3>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <input
               type="text"
-              placeholder="Search merchant, category..."
+              placeholder={t('dash_search_feed_ph')}
               value={feedSearch}
               onChange={e => setFeedSearch(e.target.value)}
               className="bg-white dark:bg-[#17171A] border border-black/[0.08] dark:border-white/[0.1] rounded-full px-3.5 py-1.5 text-xs text-[#0E0E11] dark:text-white placeholder:text-[#6B7280] dark:placeholder:text-[#8C8E96] focus:outline-none focus:border-black/30 dark:focus:border-[#B9CEE8] w-48"
@@ -1162,23 +1173,23 @@ export default function DashboardPage({
         <div className="bento-card overflow-hidden">
           {filteredFeed.length > 0 ? (
             <div className="divide-y divide-black/[0.06] dark:divide-white/[0.07]">
-              {filteredFeed.slice(0, 30).map(t => {
-                const isIncome = t.type === 'income';
-                const matchedBudget = budgets.find(b => b.id === t.budgetId);
-                const transferToBudget = t.transferToBudgetId
-                  ? budgets.find(b => b.id === t.transferToBudgetId)
+              {filteredFeed.slice(0, 30).map(tx => {
+                const isIncome = tx.type === 'income';
+                const matchedBudget = budgets.find(b => b.id === tx.budgetId);
+                const transferToBudget = tx.transferToBudgetId
+                  ? budgets.find(b => b.id === tx.transferToBudgetId)
                   : undefined;
-                const { displayTitle } = getCleanTransactionDisplay(t, matchedBudget, transferToBudget);
-                const isDebtPay = isDebtPaymentTransfer(t, budgets);
-                const isPureTransfer = isPureInternalTransfer(t, budgets);
+                const { displayTitle } = getCleanTransactionDisplay(tx, matchedBudget, transferToBudget, language);
+                const isDebtPay = isDebtPaymentTransfer(tx, budgets);
+                const isPureTransfer = isPureInternalTransfer(tx, budgets);
                 const displayCategory = isDebtPay
-                  ? getTransactionExpenseCategory(t, budgets)
-                  : t.category;
+                  ? getTransactionExpenseCategory(tx, budgets)
+                  : tx.category;
 
                 return (
                   <div
-                    key={t.id}
-                    onClick={() => setSelectedTxForDetail(t)}
+                    key={tx.id}
+                    onClick={() => setSelectedTxForDetail(tx)}
                     className="p-4 hover:bg-black/[0.025] dark:hover:bg-white/[0.03] transition flex items-center justify-between gap-4 cursor-pointer"
                   >
                     <div className="flex items-center gap-3.5 min-w-0">
@@ -1199,15 +1210,15 @@ export default function DashboardPage({
                           </h5>
                           {isDebtPay && (
                             <span className="text-[10px] font-semibold text-rose-600 dark:text-rose-400">
-                              · {transferToBudget?.accountType === 'loan' || matchedBudget?.accountType === 'loan' ? 'Pago Préstamo' : 'Pago Tarjeta'}
+                              · {transferToBudget?.accountType === 'loan' || matchedBudget?.accountType === 'loan' ? t('tx_badge_loan_payment') : t('tx_badge_card_payment')}
                             </span>
                           )}
                         </div>
                         <div className="text-xs text-[#6B7280] dark:text-[#8C8E96] flex items-center gap-2 mt-0.5 flex-wrap">
-                          <span className="tabular-nums">{t.date}</span>
+                          <span className="tabular-nums">{tx.date}</span>
                           <span>·</span>
-                          <span>{displayCategory}</span>
-                          {t.isTransfer && matchedBudget && transferToBudget ? (
+                          <span>{tCat(displayCategory)}</span>
+                          {tx.isTransfer && matchedBudget && transferToBudget ? (
                             <>
                               <span>·</span>
                               <span className="text-[#0E0E11] dark:text-[#B9CEE8] truncate max-w-[220px] font-medium">
@@ -1222,11 +1233,13 @@ export default function DashboardPage({
                               </span>
                             </>
                           ) : null}
-                          {t.sharedWithEmails && t.sharedWithEmails.length > 0 && (
+                          {tx.sharedWithEmails && tx.sharedWithEmails.length > 0 && (
                             <>
                               <span>·</span>
                               <span className="text-[#0071E3] dark:text-[#B9CEE8] font-medium">
-                                Shared{t.createdByName ? ` · By ${t.createdByName}` : t.createdByEmail ? ` · By ${t.createdByEmail}` : ''}
+                                {tx.createdByName || tx.createdByEmail
+                                  ? t('dash_shared_by', { owner: tx.createdByName || tx.createdByEmail || '' })
+                                  : t('common_shared')}
                               </span>
                             </>
                           )}
@@ -1245,7 +1258,7 @@ export default function DashboardPage({
                               : 'text-[#0E0E11] dark:text-white'
                           }`}
                         >
-                          {isPureTransfer ? '' : isIncome ? '+' : '-'} {formatAmt(t.amount)}
+                          {isPureTransfer ? '' : isIncome ? '+' : '-'} {formatAmt(tx.amount)}
                         </div>
                       </div>
                       <ChevronRight className="w-4 h-4 text-[#6B7280] dark:text-[#8C8E96]" />
@@ -1257,9 +1270,9 @@ export default function DashboardPage({
           ) : (
             <div className="p-12 text-center space-y-2">
               <CreditCard className="w-8 h-8 text-[#6B7280] dark:text-[#8C8E96] mx-auto opacity-40" />
-              <h5 className="text-sm font-semibold text-[#0E0E11] dark:text-white">No transactions found</h5>
+              <h5 className="text-sm font-semibold text-[#0E0E11] dark:text-white">{t('dash_empty_tx_title')}</h5>
               <p className="text-xs text-[#6B7280] dark:text-[#8C8E96]">
-                Add a transaction, import a statement, or select another month filter to view activity.
+                {t('dash_empty_tx_desc')}
               </p>
             </div>
           )}

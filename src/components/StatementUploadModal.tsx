@@ -26,6 +26,8 @@ import {
   formatShortIsoDate,
   shiftMonthKey
 } from '../utils/financeMath';
+import { useTranslation } from '../i18n/LanguageContext';
+import { getLocale } from '../i18n/translations';
 
 export interface ExistingTransactionSummary {
   id?: string;
@@ -79,12 +81,15 @@ function inferMajorityCycleKey(rows: { date: string }[], cutoffDay: number): str
   return bestKey;
 }
 
-function getAccountTypeLabel(accountType?: Budget['accountType']): string {
-  if (accountType === 'credit_card') return '(Credit Card)';
-  if (accountType === 'loan') return '(Loan)';
-  if (accountType === 'bank_account') return '(Bank Account)';
-  if (accountType === 'debit_account') return '(Debit Account)';
-  return '(Budget)';
+function getAccountTypeLabel(
+  accountType: Budget['accountType'] | undefined,
+  t: ReturnType<typeof useTranslation>['t']
+): string {
+  if (accountType === 'credit_card') return `(${t('bud_badge_credit')})`;
+  if (accountType === 'loan') return `(${t('bud_badge_loan')})`;
+  if (accountType === 'bank_account') return `(${t('bud_badge_bank')})`;
+  if (accountType === 'debit_account') return `(${t('bud_badge_debit')})`;
+  return `(${t('bud_badge_standard')})`;
 }
 
 function makeTxDedupKey(title: string, amount: number, date: string, type?: string): string {
@@ -209,7 +214,11 @@ function normalizeDateToIso(raw: string): string {
   return new Date().toISOString().split('T')[0];
 }
 
-function parseCsvTransactionsLocally(text: string, fallbackCategories: string[]): any[] {
+function parseCsvTransactionsLocally(
+  text: string,
+  fallbackCategories: string[],
+  defaultTitle = 'Transaction'
+): any[] {
   const lines = text
     .split(/\r?\n/)
     .map(l => l.trim())
@@ -298,7 +307,7 @@ function parseCsvTransactionsLocally(text: string, fallbackCategories: string[])
 
     if (amount <= 0) continue;
 
-    const title = ((titleIdx >= 0 ? cols[titleIdx] : cols[1]) || 'Transaction').slice(0, 180);
+    const title = ((titleIdx >= 0 ? cols[titleIdx] : cols[1]) || defaultTitle).slice(0, 180);
     const date = normalizeDateToIso(dateIdx >= 0 ? cols[dateIdx] : cols[0]);
     const rawCat = catIdx >= 0 ? cols[catIdx] : '';
     const matchedCat =
@@ -343,6 +352,7 @@ export default function StatementUploadModal({
   onImportTransactions,
   onOpenCreateBudget
 }: StatementUploadModalProps) {
+  const { t, tCat, language } = useTranslation();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [defaultBudgetId, setDefaultBudgetId] = useState<string>('');
@@ -411,13 +421,11 @@ export default function StatementUploadModal({
       if (isTextBased) {
         const text = await file.text();
         if (!text.trim()) {
-          throw new Error('The uploaded file appears to be empty.');
+          throw new Error(t('stmt_err_empty_file'));
         }
-        const localRows = parseCsvTransactionsLocally(text, availableCategories);
+        const localRows = parseCsvTransactionsLocally(text, availableCategories, t('common_transaction'));
         if (localRows.length === 0) {
-          throw new Error(
-            'No transactions could be parsed from this file. Please verify that it contains date, description, and amount columns.'
-          );
+          throw new Error(t('stmt_err_no_csv_tx'));
         }
         data = {
           detectedAccountName: file.name.replace(/\.[^/.]+$/, ''),
@@ -426,19 +434,23 @@ export default function StatementUploadModal({
         };
       } else if (isPdf) {
         if (file.size > 15 * 1024 * 1024) {
-          throw new Error('File exceeds 15 MB limit. Please upload a smaller statement file.');
+          throw new Error(t('stmt_err_size'));
         }
         const { parsePdfStatementLocally } = await import('../utils/pdfStatementParser');
-        const pdfParsed = await parsePdfStatementLocally(file, availableCategories, currencyCode, passwordAttempt);
+        const pdfParsed = await parsePdfStatementLocally(
+          file,
+          availableCategories,
+          currencyCode,
+          passwordAttempt,
+          language
+        );
         if (pdfParsed.transactions.length > 0) {
           data = pdfParsed;
         } else {
-          throw new Error(
-            'Could not extract text transactions from this PDF (it may be a scanned image). Please upload a text-based PDF, CSV, or TXT statement.'
-          );
+          throw new Error(t('stmt_err_no_pdf_tx'));
         }
       } else {
-        throw new Error('Unsupported file format. Please upload a PDF, CSV, or TXT statement.');
+        throw new Error(t('stmt_err_format'));
       }
 
       setIsPasswordRequired(false);
@@ -456,11 +468,11 @@ export default function StatementUploadModal({
       });
       const usedTransferIds = new Set<string>();
 
-      const extracted: ImportedTransactionDraft[] = (data.transactions || []).map((t: any, idx: number) => {
-        const title = t.title || 'Transaction';
-        const amount = Number(t.amount) || 0;
-        const date = t.date || new Date().toISOString().split('T')[0];
-        const rowType: 'income' | 'expense' = t.type === 'income' ? 'income' : 'expense';
+      const extracted: ImportedTransactionDraft[] = (data.transactions || []).map((txRow: any, idx: number) => {
+        const title = txRow.title || t('common_transaction');
+        const amount = Number(txRow.amount) || 0;
+        const date = txRow.date || new Date().toISOString().split('T')[0];
+        const rowType: 'income' | 'expense' = txRow.type === 'income' ? 'income' : 'expense';
         const key = makeTxDedupKey(title, amount, date, rowType);
         const remaining = existingCounts.get(key) || 0;
         const isExactDup = remaining > 0;
@@ -477,7 +489,7 @@ export default function StatementUploadModal({
               amount,
               date,
               type: rowType,
-              isLoanPayment: Boolean(t.isLoanPayment)
+              isLoanPayment: Boolean(txRow.isLoanPayment)
             },
             usedTransferIds
           );
@@ -490,11 +502,11 @@ export default function StatementUploadModal({
           title,
           amount,
           type: rowType,
-          category: t.category || 'Other',
+          category: txRow.category || 'Other',
           date,
-          notes: t.notes || '',
+          notes: txRow.notes || '',
           budgetId: activeBudgetId || '',
-          isLoanPayment: Boolean(t.isLoanPayment),
+          isLoanPayment: Boolean(txRow.isLoanPayment),
           isTransfer: false,
           transferToBudgetId: ''
         };
@@ -513,7 +525,7 @@ export default function StatementUploadModal({
       }
 
       if (extracted.length === 0) {
-        setErrorMsg('No transactions were found in this statement. Please try another file.');
+        setErrorMsg(t('stmt_err_no_tx_found'));
       }
     } catch (err: any) {
       if (err?.name === 'PdfPasswordError') {
@@ -521,11 +533,11 @@ export default function StatementUploadModal({
         setErrorMsg(null);
         setPasswordError(
           err.reason === 'INCORRECT_PASSWORD'
-            ? 'Incorrect PDF password. Please check and try again.'
+            ? t('stmt_pwd_incorrect')
             : null
         );
       } else {
-        setErrorMsg(err.message || 'Unable to parse statement.');
+        setErrorMsg(err.message || t('stmt_err_parse_generic'));
       }
     } finally {
       setIsParsing(false);
@@ -618,7 +630,7 @@ export default function StatementUploadModal({
 
   const handleConfirmImport = async () => {
     if (!defaultBudgetId) {
-      setErrorMsg('Please select a Credit Card or Budget account first so all statement transactions are added to it.');
+      setErrorMsg(t('stmt_err_select_account_first'));
       return;
     }
     if (selectedDrafts.length === 0 || isImporting) return;
@@ -675,7 +687,7 @@ export default function StatementUploadModal({
       resetState();
       onClose();
     } catch (err: any) {
-      setErrorMsg(err.message || 'Failed to save imported transactions.');
+      setErrorMsg(err.message || t('stmt_err_save_failed'));
     } finally {
       setIsImporting(false);
     }
@@ -683,7 +695,7 @@ export default function StatementUploadModal({
 
   const categoryOptions = Array.from(
     new Set([...availableCategories, ...drafts.map(d => d.category).filter(Boolean)])
-  ).sort((a, b) => a.localeCompare(b));
+  ).sort((a, b) => tCat(a).localeCompare(tCat(b), getLocale(language)));
 
   const selectedBudgetObj = budgets.find(b => b.id === defaultBudgetId);
   const selectedCardCutoffDay = selectedBudgetObj?.accountType === 'credit_card' ? parseDayOfMonth(selectedBudgetObj.cutoffDate) : null;
@@ -694,12 +706,14 @@ export default function StatementUploadModal({
         selectedCardDueDay,
         selectedCycleKey || getActiveCreditCardCycleKey(selectedCardCutoffDay),
         12,
-        2
+        2,
+        new Date(),
+        language
       )
     : [];
   const activeStatementCycleInfo =
     selectedCardCutoffDay && selectedCycleKey
-      ? getCreditCardCycleForMonth(selectedCardCutoffDay, selectedCardDueDay, selectedCycleKey)
+      ? getCreditCardCycleForMonth(selectedCardCutoffDay, selectedCardDueDay, selectedCycleKey, new Date(), language)
       : null;
 
   return (
@@ -710,10 +724,10 @@ export default function StatementUploadModal({
           <div>
             <h3 className="text-lg font-bold tracking-tight text-[#1D1D1F] dark:text-white flex items-center gap-2">
               <Upload className="w-4 h-4 text-[#248A3D] dark:text-emerald-400" />
-              Upload Bank / Credit Card Statement
+              {t('stmt_title')}
             </h3>
             <p className="text-[11px] text-[#86868B] mt-0.5">
-              Select a Credit Card or Budget account and upload a statement (PDF, CSV, or TXT) to add all transactions to it.
+              {t('stmt_subtitle')}
             </p>
           </div>
           <button
@@ -733,19 +747,19 @@ export default function StatementUploadModal({
             <label className="text-[11px] font-semibold flex items-center justify-between gap-1.5">
               <span className="flex items-center gap-1.5 text-[#1D1D1F] dark:text-white">
                 <CreditCard className="w-3.5 h-3.5 text-[#B25000] dark:text-amber-400" />
-                Target Credit Card / Budget *
+                {t('stmt_target_label')}
               </span>
               {!defaultBudgetId ? (
-                <span className="text-[10px] text-[#B25000] dark:text-amber-400 font-medium">Required</span>
+                <span className="text-[10px] text-[#B25000] dark:text-amber-400 font-medium">{t('common_required')}</span>
               ) : (
-                <span className="text-[10px] text-[#248A3D] dark:text-emerald-400 font-medium">Selected</span>
+                <span className="text-[10px] text-[#248A3D] dark:text-emerald-400 font-medium">{t('common_selected')}</span>
               )}
             </label>
 
             {budgets.length === 0 ? (
               <div className="space-y-2">
                 <p className="text-[11px] text-[#B25000] dark:text-amber-300 leading-snug">
-                  No budgets or credit card accounts exist yet. Create one first to assign statement transactions.
+                  {t('stmt_no_budgets')}
                 </p>
                 {onOpenCreateBudget && (
                   <button
@@ -756,7 +770,7 @@ export default function StatementUploadModal({
                     }}
                     className="w-full bg-[#0071E3] hover:bg-[#0077ED] text-white py-2 rounded-full text-xs font-semibold transition"
                   >
-                    + Create Credit Card / Budget
+                    {t('stmt_create_budget_cta')}
                   </button>
                 )}
               </div>
@@ -769,17 +783,17 @@ export default function StatementUploadModal({
                     defaultBudgetId ? 'border-emerald-500/50 focus:border-emerald-500' : 'border-amber-500/60 focus:border-amber-500'
                   }`}
                 >
-                  <option value="" className="bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white">-- Select Account / Budget --</option>
+                  <option value="" className="bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white">{t('stmt_select_placeholder')}</option>
                   {budgets.map(b => (
                     <option key={b.id} value={b.id} className="bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white">
-                      {b.name || b.category} {getAccountTypeLabel(b.accountType)}{b.sharedWithEmails && b.sharedWithEmails.length > 0 ? ' · Shared' : ''}
+                      {b.name || tCat(b.category)} {getAccountTypeLabel(b.accountType, t)}{b.sharedWithEmails && b.sharedWithEmails.length > 0 ? ` · ${t('common_shared')}` : ''}
                     </option>
                   ))}
                 </select>
                 <p className="text-[10px] text-[#86868B]">
                   {selectedBudgetObj
-                    ? `All imported transactions will be added to ${selectedBudgetObj.name || selectedBudgetObj.category}.`
-                    : 'Choose the Bank, Debit, Credit Card, Loan, or Budget account to receive all extracted transactions.'}
+                    ? t('stmt_target_selected_hint', { name: selectedBudgetObj.name || tCat(selectedBudgetObj.category) })
+                    : t('stmt_target_empty_hint')}
                 </p>
 
                 {selectedBudgetObj?.accountType === 'credit_card' && (
@@ -787,14 +801,14 @@ export default function StatementUploadModal({
                     {selectedCardCutoffDay ? (
                       <>
                         <label className="text-[10px] font-semibold text-[#86868B] uppercase tracking-wider block">
-                          Ciclo del Estado (Corte día {selectedCardCutoffDay})
+                          {t('stmt_cycle_label', { day: selectedCardCutoffDay })}
                         </label>
                         <select
                           value={selectedCycleKey}
                           onChange={e => setSelectedCycleKey(e.target.value)}
                           className="w-full bg-white dark:bg-[#1C1C1E] border border-[#0071E3]/40 rounded-xl px-2.5 py-1.5 text-[11px] font-medium text-[#1D1D1F] dark:text-white focus:outline-none focus:border-[#0071E3]"
                         >
-                          <option value="">Auto por fecha de cada cargo</option>
+                          <option value="">{t('stmt_cycle_auto')}</option>
                           {availableCycleOptions.map(c => (
                             <option key={c.cycleKey} value={c.cycleKey}>
                               {c.label} ({c.periodLabel})
@@ -803,16 +817,16 @@ export default function StatementUploadModal({
                         </select>
                         {activeStatementCycleInfo && (
                           <p className="text-[10px] text-[#0071E3] dark:text-[#5AC8FA] tabular-nums leading-snug">
-                            Corte: {formatShortIsoDate(activeStatementCycleInfo.cutoffDate)}
+                            {t('bud_modal_cc_preview_cutoff', { date: formatShortIsoDate(activeStatementCycleInfo.cutoffDate, language) })}
                             {activeStatementCycleInfo.dueDate
-                              ? ` • Pago límite: ${formatShortIsoDate(activeStatementCycleInfo.dueDate)}`
+                              ? t('bud_modal_cc_preview_due', { date: formatShortIsoDate(activeStatementCycleInfo.dueDate, language) })
                               : ''}
                           </p>
                         )}
                       </>
                     ) : (
                       <p className="text-[10px] text-[#B25000] dark:text-amber-300 leading-snug">
-                        Configura el Día de Corte en esta tarjeta para asociar el estado de cuenta a un ciclo exacto.
+                        {t('stmt_cycle_no_cutoff')}
                       </p>
                     )}
                   </div>
@@ -825,8 +839,8 @@ export default function StatementUploadModal({
                     <div className="pt-1.5 border-t border-black/[0.06] dark:border-white/10">
                       <p className="text-[10px] text-[#0071E3] dark:text-blue-300 leading-snug">
                         {selectedBudgetObj.accountType === 'credit_card'
-                          ? `Balance inicial fijado al ${selectedBudgetObj.balanceAnchorDate}: los movimientos importados con fecha anterior quedarán en el historial sin inflar la deuda actual.`
-                          : `Saldo real fijado al ${selectedBudgetObj.balanceAnchorDate}: los movimientos importados con fecha anterior ajustarán el Opening Balance sin inflar tu saldo actual.`}
+                          ? t('stmt_anchor_card_hint', { date: selectedBudgetObj.balanceAnchorDate })
+                          : t('stmt_anchor_liquid_hint', { date: selectedBudgetObj.balanceAnchorDate })}
                       </p>
                     </div>
                   )}
@@ -869,18 +883,18 @@ export default function StatementUploadModal({
             <div className="min-w-0 flex-1">
               {isParsing ? (
                 <>
-                  <p className="text-xs font-semibold text-[#1D1D1F] dark:text-white">Extracting transactions from {selectedFile?.name}...</p>
-                  <p className="text-[11px] text-[#86868B] mt-0.5">Reading dates, merchants, amounts, and categories.</p>
+                  <p className="text-xs font-semibold text-[#1D1D1F] dark:text-white">{t('stmt_extracting', { file: selectedFile?.name || '' })}</p>
+                  <p className="text-[11px] text-[#86868B] mt-0.5">{t('stmt_extracting_sub')}</p>
                 </>
               ) : selectedFile ? (
                 <>
                   <p className="text-xs font-semibold text-[#1D1D1F] dark:text-white truncate">{selectedFile.name}</p>
-                  <p className="text-[11px] text-[#248A3D] dark:text-emerald-400 mt-0.5">Click or drop another statement to replace</p>
+                  <p className="text-[11px] text-[#248A3D] dark:text-emerald-400 mt-0.5">{t('stmt_replace_hint')}</p>
                 </>
               ) : (
                 <>
-                  <p className="text-xs font-semibold text-[#1D1D1F] dark:text-white">Click to browse or drag & drop statement file</p>
-                  <p className="text-[11px] text-[#86868B] mt-0.5">Supports PDF, CSV, and TXT statements (up to 15 MB)</p>
+                  <p className="text-xs font-semibold text-[#1D1D1F] dark:text-white">{t('stmt_drop_title')}</p>
+                  <p className="text-[11px] text-[#86868B] mt-0.5">{t('stmt_drop_sub')}</p>
                 </>
               )}
             </div>
@@ -899,10 +913,10 @@ export default function StatementUploadModal({
               </div>
               <div className="flex-1 min-w-0">
                 <p className="text-xs font-semibold text-[#B25000] dark:text-amber-200">
-                  This PDF statement is password-protected
+                  {t('stmt_pwd_title')}
                 </p>
                 <p className="text-[11px] text-[#B25000]/80 dark:text-amber-200/75 mt-0.5">
-                  Enter the document password to decrypt and extract transactions locally in your browser (the password is never saved or sent anywhere).
+                  {t('stmt_pwd_desc')}
                 </p>
               </div>
             </div>
@@ -916,7 +930,7 @@ export default function StatementUploadModal({
                     setPdfPassword(e.target.value);
                     if (passwordError) setPasswordError(null);
                   }}
-                  placeholder="Enter PDF password..."
+                  placeholder={t('stmt_pwd_ph')}
                   autoFocus
                   className="w-full bg-white dark:bg-[#1C1C1E] border border-amber-500/40 rounded-xl pl-3 pr-9 py-2 text-xs text-[#1D1D1F] dark:text-white placeholder:text-[#86868B] focus:outline-none focus:border-amber-500"
                 />
@@ -924,7 +938,7 @@ export default function StatementUploadModal({
                   type="button"
                   onClick={() => setShowPdfPassword(prev => !prev)}
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#86868B] hover:text-[#1D1D1F] dark:hover:text-white"
-                  title={showPdfPassword ? 'Hide password' : 'Show password'}
+                  title={showPdfPassword ? t('stmt_pwd_hide') : t('stmt_pwd_show')}
                 >
                   {showPdfPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                 </button>
@@ -936,11 +950,11 @@ export default function StatementUploadModal({
               >
                 {isParsing ? (
                   <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" /> Unlocking...
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" /> {t('stmt_pwd_unlocking')}
                   </>
                 ) : (
                   <>
-                    <Lock className="w-3.5 h-3.5" /> Unlock PDF
+                    <Lock className="w-3.5 h-3.5" /> {t('stmt_pwd_unlock')}
                   </>
                 )}
               </button>
@@ -969,30 +983,30 @@ export default function StatementUploadModal({
             <div className="flex items-center gap-3 flex-wrap">
               <span className="inline-flex items-center gap-1.5 text-[#248A3D] dark:text-emerald-400 font-medium tabular-nums">
                 <CheckCircle2 className="w-4 h-4" />
-                {drafts.length} transactions extracted ({nonDuplicateDrafts.length} new)
+                {t('stmt_summary_extracted', { total: drafts.length, newCount: nonDuplicateDrafts.length })}
               </span>
               {duplicateCount > 0 && (
                 <span className="bg-amber-500/10 border border-amber-500/30 text-[#B25000] dark:text-amber-300 px-2 py-0.5 rounded-full text-[11px] font-medium tabular-nums">
-                  {duplicateCount} already in DB (skipped)
+                  {t('stmt_summary_duplicates', { count: duplicateCount })}
                 </span>
               )}
               {detectedInfo?.accountName && (
                 <span className="bg-white dark:bg-[#1C1C1E] border border-black/[0.06] dark:border-white/10 text-[#424245] dark:text-zinc-300 px-2.5 py-0.5 rounded-full text-[11px]">
-                  Account: {detectedInfo.accountName}
+                  {t('stmt_summary_account', { name: detectedInfo.accountName })}
                 </span>
               )}
               {detectedInfo?.period && (
                 <span className="bg-white dark:bg-[#1C1C1E] border border-black/[0.06] dark:border-white/10 text-[#424245] dark:text-zinc-300 px-2.5 py-0.5 rounded-full text-[11px] tabular-nums">
-                  Period: {detectedInfo.period}
+                  {t('stmt_summary_period', { period: detectedInfo.period })}
                 </span>
               )}
             </div>
             <div className="flex items-center gap-4 text-[11px] tabular-nums">
               <span className="text-[#248A3D] dark:text-emerald-400 font-medium">
-                Income: +{currencySymbol}{totalSelectedIncome.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                {t('stmt_summary_income', { amount: `${currencySymbol}${totalSelectedIncome.toLocaleString(getLocale(language), { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` })}
               </span>
               <span className="text-[#D70015] dark:text-rose-400 font-medium">
-                Expenses: -{currencySymbol}{totalSelectedExpense.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                {t('stmt_summary_expenses', { amount: `${currencySymbol}${totalSelectedExpense.toLocaleString(getLocale(language), { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` })}
               </span>
             </div>
           </div>
@@ -1002,7 +1016,7 @@ export default function StatementUploadModal({
         {drafts.length > 0 && nonDuplicateDrafts.length === 0 && (
           <div className="bg-blue-500/10 border border-blue-500/30 text-[#0071E3] dark:text-blue-300 rounded-2xl px-4 py-2 text-xs flex items-center gap-2 shrink-0">
             <AlertCircle className="w-4 h-4 shrink-0 text-[#0071E3] dark:text-blue-400" />
-            <span>All transactions from this statement already exist in your database (matching name, amount, and date).</span>
+            <span>{t('stmt_all_dup_banner')}</span>
           </div>
         )}
 
@@ -1010,7 +1024,7 @@ export default function StatementUploadModal({
         {drafts.length > 0 && !defaultBudgetId && (
           <div className="bg-amber-500/10 border border-amber-500/30 text-[#B25000] dark:text-amber-300 rounded-2xl px-4 py-2 text-xs flex items-center gap-2 shrink-0">
             <AlertCircle className="w-4 h-4 shrink-0 text-[#B25000] dark:text-amber-400" />
-            <span>Please select a Credit Card or Budget account above before adding these transactions.</span>
+            <span>{t('stmt_missing_account_banner')}</span>
           </div>
         )}
 
@@ -1034,8 +1048,8 @@ export default function StatementUploadModal({
           return (
             <div className="bg-emerald-500/10 border border-emerald-500/30 text-[#248A3D] dark:text-emerald-300 rounded-2xl px-4 py-2 text-[11px] flex items-center justify-between gap-2 shrink-0">
               <span>
-                Budgets will be created immediately for selected categories:{' '}
-                <strong className="text-[#1D1D1F] dark:text-white">{missingCats.join(', ')}</strong>
+                {t('stmt_auto_create_budgets')}{' '}
+                <strong className="text-[#1D1D1F] dark:text-white">{missingCats.map(c => tCat(c)).join(', ')}</strong>
               </span>
             </div>
           );
@@ -1048,12 +1062,12 @@ export default function StatementUploadModal({
               {isParsing ? (
                 <>
                   <Loader2 className="w-7 h-7 text-[#248A3D] dark:text-emerald-400 animate-spin" />
-                  <p className="text-[#1D1D1F] dark:text-zinc-300 font-medium">Reading statement transactions...</p>
+                  <p className="text-[#1D1D1F] dark:text-zinc-300 font-medium">{t('stmt_reading_table')}</p>
                 </>
               ) : (
                 <>
                   <FileText className="w-8 h-8 text-[#86868B]/60" />
-                  <p>Select a Credit Card or Budget account and upload a statement above to preview and edit extracted transactions.</p>
+                  <p>{t('stmt_empty_table')}</p>
                 </>
               )}
             </div>
@@ -1066,14 +1080,14 @@ export default function StatementUploadModal({
                       {allSelected ? <CheckSquare className="w-4 h-4 text-[#0071E3] dark:text-emerald-400" /> : <Square className="w-4 h-4" />}
                     </button>
                   </th>
-                  <th className="p-2.5 font-medium w-32">Date</th>
-                  <th className="p-2.5 font-medium">Title / Description</th>
-                  <th className="p-2.5 font-medium w-36">Category</th>
-                  <th className="p-2.5 font-medium w-36">Account / Card</th>
-                  <th className="p-2.5 font-medium w-36">Transfer To</th>
-                  <th className="p-2.5 font-medium w-28">Type</th>
-                  <th className="p-2.5 font-medium w-28 text-right">Amount ({currencySymbol})</th>
-                  <th className="p-2.5 font-medium w-20 text-center">Payment</th>
+                  <th className="p-2.5 font-medium w-32">{t('stmt_col_date')}</th>
+                  <th className="p-2.5 font-medium">{t('stmt_col_title')}</th>
+                  <th className="p-2.5 font-medium w-36">{t('stmt_col_category')}</th>
+                  <th className="p-2.5 font-medium w-36">{t('stmt_col_account')}</th>
+                  <th className="p-2.5 font-medium w-36">{t('stmt_col_transfer_to')}</th>
+                  <th className="p-2.5 font-medium w-28">{t('stmt_col_type')}</th>
+                  <th className="p-2.5 font-medium w-28 text-right">{t('stmt_col_amount', { currency: currencySymbol })}</th>
+                  <th className="p-2.5 font-medium w-20 text-center">{t('stmt_col_payment')}</th>
                   <th className="p-2.5 w-9"></th>
                 </tr>
               </thead>
@@ -1115,11 +1129,11 @@ export default function StatementUploadModal({
                             }`}
                             title={
                               row.isMatchedTransfer
-                                ? 'Already recorded via a Transfer involving this account'
-                                : 'Exact match already exists in database'
+                                ? t('stmt_badge_transfer_db_tip')
+                                : t('stmt_badge_dup_tip')
                             }
                           >
-                            {row.isMatchedTransfer ? 'Transfer / Payment in DB' : 'Duplicate'}
+                            {row.isMatchedTransfer ? t('stmt_badge_transfer_db') : t('stmt_badge_dup')}
                           </span>
                         )}
                       </div>
@@ -1131,7 +1145,7 @@ export default function StatementUploadModal({
                         className="w-full bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/10 rounded-lg px-2 py-1 text-[11px] text-[#1D1D1F] dark:text-white focus:outline-none focus:border-[#0071E3]"
                       >
                         {categoryOptions.map(c => (
-                          <option key={c} value={c} className="bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white">{c}</option>
+                          <option key={c} value={c} className="bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white">{tCat(c)}</option>
                         ))}
                       </select>
                     </td>
@@ -1148,10 +1162,10 @@ export default function StatementUploadModal({
                         }}
                         className="w-full bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/10 rounded-lg px-2 py-1 text-[11px] text-[#1D1D1F] dark:text-white focus:outline-none focus:border-[#0071E3]"
                       >
-                        {!defaultBudgetId && <option value="" className="bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white">Select account...</option>}
+                        {!defaultBudgetId && <option value="" className="bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white">{t('stmt_select_account_opt')}</option>}
                         {budgets.map(b => (
                           <option key={b.id} value={b.id} className="bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white">
-                            {b.name || b.category} {getAccountTypeLabel(b.accountType)}{b.sharedWithEmails && b.sharedWithEmails.length > 0 ? ' · Shared' : ''}
+                            {b.name || tCat(b.category)} {getAccountTypeLabel(b.accountType, t)}{b.sharedWithEmails && b.sharedWithEmails.length > 0 ? ` · ${t('common_shared')}` : ''}
                           </option>
                         ))}
                       </select>
@@ -1179,8 +1193,8 @@ export default function StatementUploadModal({
                         }}
                         title={
                           row.type === 'income'
-                            ? 'Source account this transfer came from (← From)'
-                            : 'Destination account this transfer went to (→ To)'
+                            ? t('stmt_transfer_from_tip')
+                            : t('stmt_transfer_to_tip')
                         }
                         className={`w-full bg-[#F5F5F7] dark:bg-[#2C2C2E] border rounded-lg px-2 py-1 text-[11px] focus:outline-none ${
                           row.isTransfer && row.transferToBudgetId
@@ -1188,13 +1202,13 @@ export default function StatementUploadModal({
                             : 'border-black/[0.08] dark:border-white/10 text-[#86868B] dark:text-zinc-400'
                         }`}
                       >
-                        <option value="" className="bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white">-- None --</option>
+                        <option value="" className="bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white">{t('stmt_none_opt')}</option>
                         {budgets
                           .filter(b => b.id !== (row.budgetId || defaultBudgetId))
                           .map(b => (
                             <option key={b.id} value={b.id} className="bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white">
                               {row.type === 'income' ? '← ' : '→ '}
-                              {b.name || b.category} {getAccountTypeLabel(b.accountType)}{b.sharedWithEmails && b.sharedWithEmails.length > 0 ? ' · Shared' : ''}
+                              {b.name || tCat(b.category)} {getAccountTypeLabel(b.accountType, t)}{b.sharedWithEmails && b.sharedWithEmails.length > 0 ? ` · ${t('common_shared')}` : ''}
                             </option>
                           ))}
                       </select>
@@ -1207,8 +1221,8 @@ export default function StatementUploadModal({
                           row.type === 'income' ? 'text-[#248A3D] dark:text-emerald-400' : 'text-[#D70015] dark:text-rose-400'
                         }`}
                       >
-                        <option value="expense" className="bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white">Expense</option>
-                        <option value="income" className="bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white">Income</option>
+                        <option value="expense" className="bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white">{t('common_expense')}</option>
+                        <option value="income" className="bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white">{t('common_income')}</option>
                       </select>
                     </td>
                     <td className="p-2">
@@ -1226,7 +1240,7 @@ export default function StatementUploadModal({
                         type="checkbox"
                         checked={Boolean(row.isLoanPayment)}
                         onChange={e => updateDraft(row.tempId, { isLoanPayment: e.target.checked })}
-                        title="Credit Card / Loan Payment (Abono)"
+                        title={t('stmt_payment_checkbox_tip')}
                         className="accent-[#34C759] w-3.5 h-3.5 cursor-pointer"
                       />
                     </td>
@@ -1235,7 +1249,7 @@ export default function StatementUploadModal({
                         type="button"
                         onClick={() => removeDraft(row.tempId)}
                         className="text-[#86868B] hover:text-[#FF3B30] p-1 rounded"
-                        title="Remove row"
+                        title={t('stmt_remove_row_tip')}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -1250,8 +1264,8 @@ export default function StatementUploadModal({
         {/* Footer */}
         <div className="flex items-center justify-between gap-3 pt-2 border-t border-black/[0.06] dark:border-white/10 shrink-0">
           <span className="text-[11px] text-[#86868B] tabular-nums">
-            {selectedDrafts.length} of {drafts.length} transactions selected
-            {selectedBudgetObj ? ` • Target: ${selectedBudgetObj.name || selectedBudgetObj.category}` : ''}
+            {t('stmt_footer_selected', { selected: selectedDrafts.length, total: drafts.length })}
+            {selectedBudgetObj ? t('stmt_footer_target', { name: selectedBudgetObj.name || tCat(selectedBudgetObj.category) }) : ''}
           </span>
           <div className="flex items-center gap-2">
             <button
@@ -1259,7 +1273,7 @@ export default function StatementUploadModal({
               onClick={handleClose}
               className="px-4 py-2 rounded-full bg-[#F2F2F7] hover:bg-[#E5E5EA] dark:bg-[#2C2C2E] dark:hover:bg-white/15 text-[#1D1D1F] dark:text-white text-xs font-semibold transition"
             >
-              Cancel
+              {t('common_cancel')}
             </button>
             <button
               type="button"
@@ -1269,10 +1283,10 @@ export default function StatementUploadModal({
             >
               {isImporting ? (
                 <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" /> Importing to seashore DB...
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" /> {t('stmt_importing')}
                 </>
               ) : (
-                <>Import {selectedDrafts.length} Transactions</>
+                <>{t('stmt_import_cta', { count: selectedDrafts.length })}</>
               )}
             </button>
           </div>

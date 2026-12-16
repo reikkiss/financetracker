@@ -36,6 +36,7 @@ import {
   findSimilarTransferPairs,
   TransferMatchCandidate
 } from '../utils/financeMath';
+import { useTranslation } from '../i18n/LanguageContext';
 
 interface TransactionsPageProps {
   transactions: any[];
@@ -75,6 +76,7 @@ export default function TransactionsPage({
   onOpenLinkTransfer,
   onOpenAutoLinkTransfers
 }: TransactionsPageProps) {
+  const { t, tCat, language } = useTranslation();
   const currentActualMonth = new Date().toISOString().slice(0, 7);
   const [filterMonth, setFilterMonth] = useState<string>(() => selectedMonth || localStorage.getItem('saved_tx_filter_month') || currentActualMonth);
   const [filterBudgetId, setFilterBudgetId] = useState<string>(() => localStorage.getItem('saved_tx_filter_budget') || 'All');
@@ -127,8 +129,8 @@ export default function TransactionsPage({
 
   const activeCycleInfo = useMemo(() => {
     if (!selectedCardCutoffDay || !useCycleFilter || filterMonth === 'All') return null;
-    return getCreditCardCycleForMonth(selectedCardCutoffDay, selectedCardDueDay, filterMonth);
-  }, [selectedCardCutoffDay, selectedCardDueDay, useCycleFilter, filterMonth]);
+    return getCreditCardCycleForMonth(selectedCardCutoffDay, selectedCardDueDay, filterMonth, new Date(), language);
+  }, [selectedCardCutoffDay, selectedCardDueDay, useCycleFilter, filterMonth, language]);
 
   const categoriesList = useMemo(() => {
     const set = new Set<string>();
@@ -212,8 +214,8 @@ export default function TransactionsPage({
   const hasAlreadyTransferInSelection = selectedTxsForLink.some(t => Boolean(t?.isTransfer));
 
   const detectedTransferPairs = useMemo(
-    () => findSimilarTransferPairs(transactions, budgets),
-    [transactions, budgets]
+    () => findSimilarTransferPairs(transactions, budgets, language),
+    [transactions, budgets, language]
   );
 
   const pairByTxId = useMemo(() => {
@@ -230,10 +232,10 @@ export default function TransactionsPage({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <span className="text-[11px] uppercase tracking-[0.08em] font-semibold text-[#6B7280] dark:text-[#8C8E96] block">
-            Ledger &amp; Reconciliation
+            {t('tx_eyebrow')}
           </span>
           <h2 className="text-xl font-semibold tracking-[-0.02em] text-[#0E0E11] dark:text-white">
-            Transactions Database
+            {t('tx_db_heading')}
           </h2>
         </div>
 
@@ -247,10 +249,10 @@ export default function TransactionsPage({
                   ? 'bg-[#B9CEE8]/20 text-[#0E0E11] dark:text-[#B9CEE8] border-[#B9CEE8]/50'
                   : 'border-black/[0.14] dark:border-white/[0.16] text-[#0E0E11] dark:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.07]'
               }`}
-              title="Automatically find similar transfer pairs across accounts and attach them"
+              title={t('tx_automatch_header_tip')}
             >
               <GitCompareArrows className="w-3.5 h-3.5" />
-              Auto-Match Transfers
+              {t('tx_automatch_header_btn')}
               {detectedTransferPairs.length > 0 && (
                 <span className="font-mono-num font-bold">({detectedTransferPairs.length})</span>
               )}
@@ -262,7 +264,7 @@ export default function TransactionsPage({
               onClick={onOpenTransfer}
               className="px-3.5 py-1.5 rounded-full text-xs font-medium border border-black/[0.14] dark:border-white/[0.16] text-[#0E0E11] dark:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.07] transition flex items-center gap-1.5 cursor-pointer"
             >
-              <ArrowRightLeft className="w-3.5 h-3.5" /> Transfer
+              <ArrowRightLeft className="w-3.5 h-3.5" /> {t('common_transfer')}
             </button>
           )}
           <button
@@ -270,14 +272,14 @@ export default function TransactionsPage({
             onClick={onOpenUploadStatement}
             className="px-3.5 py-1.5 rounded-full text-xs font-medium border border-black/[0.14] dark:border-white/[0.16] text-[#0E0E11] dark:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.07] transition flex items-center gap-1.5 cursor-pointer"
           >
-            <Upload className="w-3.5 h-3.5" /> Import Statement
+            <Upload className="w-3.5 h-3.5" /> {t('tx_import_btn')}
           </button>
           <button
             type="button"
             onClick={() => onOpenAddTx('expense')}
             className="bg-[#0E0E11] dark:bg-[#B9CEE8] text-white dark:text-[#0E0E11] hover:opacity-90 px-4 py-1.5 rounded-full text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer"
           >
-            <Plus className="w-3.5 h-3.5" /> Add Transaction
+            <Plus className="w-3.5 h-3.5" /> {t('tx_add_tx_btn')}
           </button>
         </div>
       </div>
@@ -289,10 +291,12 @@ export default function TransactionsPage({
             <GitCompareArrows className="w-4 h-4 text-[#0E0E11] dark:text-[#B9CEE8] shrink-0" />
             <div>
               <span className="font-semibold text-[#0E0E11] dark:text-white">
-                {detectedTransferPairs.length} similar {detectedTransferPairs.length === 1 ? 'transfer pair' : 'transfer pairs'} detected across accounts
+                {detectedTransferPairs.length === 1
+                  ? t('tx_banner_similar_one')
+                  : t('tx_banner_similar_many', { count: detectedTransferPairs.length })}
               </span>
               <span className="text-[#6B7280] dark:text-[#8C8E96] text-[11px] block">
-                Review matching outflows/inflows or duplicate mirror entries and attach them cleanly.
+                {t('tx_banner_similar_sub')}
               </span>
             </div>
           </div>
@@ -301,7 +305,7 @@ export default function TransactionsPage({
             onClick={onOpenAutoLinkTransfers}
             className="bg-[#0E0E11] dark:bg-[#B9CEE8] text-white dark:text-[#0E0E11] hover:opacity-90 px-4 py-1.5 rounded-full text-xs font-semibold transition flex items-center gap-1.5 shrink-0 cursor-pointer"
           >
-            <Link2 className="w-3.5 h-3.5" /> Review &amp; Attach ({detectedTransferPairs.length})
+            <Link2 className="w-3.5 h-3.5" /> {t('tx_review_attach', { count: detectedTransferPairs.length })}
           </button>
         </div>
       )}
@@ -310,24 +314,24 @@ export default function TransactionsPage({
       <div className="bento-card p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-xs font-semibold text-[#0E0E11] dark:text-white flex items-center gap-1.5">
-            <Filter className="w-3.5 h-3.5 text-[#6B7280] dark:text-[#B9CEE8]" /> Ledger Filters
+            <Filter className="w-3.5 h-3.5 text-[#6B7280] dark:text-[#B9CEE8]" /> {t('tx_filters_title')}
           </span>
           <div className="flex items-center gap-2">
-            {saveSuccess && <span className="text-[11px] text-emerald-600 dark:text-[#B9CEE8] font-semibold">Filters Saved</span>}
+            {saveSuccess && <span className="text-[11px] text-emerald-600 dark:text-[#B9CEE8] font-semibold">{t('tx_filters_saved')}</span>}
             <button
               type="button"
               onClick={handleSaveFilters}
               className="px-3 py-1 rounded-full text-[11px] font-medium border border-black/[0.14] dark:border-white/[0.16] text-[#0E0E11] dark:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.07] transition flex items-center gap-1 cursor-pointer"
             >
-              <BookmarkCheck className="w-3.5 h-3.5" /> Save Filters
+              <BookmarkCheck className="w-3.5 h-3.5" /> {t('tx_save_filters')}
             </button>
             <button
               type="button"
               onClick={handleResetFilters}
               className="px-3 py-1 rounded-full text-[11px] font-medium border border-black/[0.14] dark:border-white/[0.16] text-[#6B7280] dark:text-[#8C8E96] hover:text-[#0E0E11] dark:hover:text-white transition flex items-center gap-1 cursor-pointer"
-              title="Reset to current month and clear filters"
+              title={t('tx_reset_filters_tip')}
             >
-              <RotateCcw className="w-3 h-3" /> Reset
+              <RotateCcw className="w-3 h-3" /> {t('tx_reset_filters')}
             </button>
           </div>
         </div>
@@ -335,7 +339,7 @@ export default function TransactionsPage({
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
           <div>
             <label className="text-[10px] text-[#6B7280] dark:text-[#8C8E96] uppercase tracking-wider font-semibold block mb-1">
-              {selectedCardCutoffDay && useCycleFilter && filterMonth !== 'All' ? 'Billing Cycle' : 'Month'}
+              {selectedCardCutoffDay && useCycleFilter && filterMonth !== 'All' ? t('tx_label_cycle') : t('tx_label_month')}
             </label>
             <input
               type="month"
@@ -348,23 +352,23 @@ export default function TransactionsPage({
               onClick={() => handleMonthChange(filterMonth === 'All' ? currentActualMonth : 'All')}
               className="text-[10px] text-[#0E0E11] dark:text-[#B9CEE8] hover:underline mt-1 block font-medium cursor-pointer"
             >
-              {filterMonth === 'All' ? 'Switch to Current Month' : 'View All Months'}
+              {filterMonth === 'All' ? t('tx_switch_current_month') : t('tx_view_all_months')}
             </button>
           </div>
 
           <div>
             <label className="text-[10px] text-[#6B7280] dark:text-[#8C8E96] uppercase tracking-wider font-semibold block mb-1">
-              Account / Card
+              {t('tx_label_account_card')}
             </label>
             <select
               value={filterBudgetId}
               onChange={e => setFilterBudgetId(e.target.value)}
               className="w-full bg-[#F3F4F6] dark:bg-[#0B0B0D] border border-black/[0.08] dark:border-white/[0.1] rounded-xl px-3 py-1.5 text-xs text-[#0E0E11] dark:text-white focus:outline-none focus:border-black/30 dark:focus:border-[#B9CEE8]"
             >
-              <option value="All" className="bg-white dark:bg-[#17171A]">All Accounts &amp; Cards</option>
+              <option value="All" className="bg-white dark:bg-[#17171A]">{t('tx_all_accounts')}</option>
               {budgets.map(b => (
                 <option key={b.id} value={b.id} className="bg-white dark:bg-[#17171A]">
-                  {b.name || b.category}{b.sharedWithEmails && b.sharedWithEmails.length > 0 ? ' · Shared' : ''}
+                  {b.name || b.category}{b.sharedWithEmails && b.sharedWithEmails.length > 0 ? ` · ${t('tx_badge_shared')}` : ''}
                 </option>
               ))}
             </select>
@@ -372,33 +376,33 @@ export default function TransactionsPage({
 
           <div>
             <label className="text-[10px] text-[#6B7280] dark:text-[#8C8E96] uppercase tracking-wider font-semibold block mb-1">
-              Category
+              {t('tx_label_category')}
             </label>
             <select
               value={filterCategory}
               onChange={e => setFilterCategory(e.target.value)}
               className="w-full bg-[#F3F4F6] dark:bg-[#0B0B0D] border border-black/[0.08] dark:border-white/[0.1] rounded-xl px-3 py-1.5 text-xs text-[#0E0E11] dark:text-white focus:outline-none focus:border-black/30 dark:focus:border-[#B9CEE8]"
             >
-              <option value="All" className="bg-white dark:bg-[#17171A]">All Categories</option>
+              <option value="All" className="bg-white dark:bg-[#17171A]">{t('tx_all_categories')}</option>
               {categoriesList.map(c => (
-                <option key={c} value={c} className="bg-white dark:bg-[#17171A]">{c}</option>
+                <option key={c} value={c} className="bg-white dark:bg-[#17171A]">{tCat(c)}</option>
               ))}
             </select>
           </div>
 
           <div>
             <label className="text-[10px] text-[#6B7280] dark:text-[#8C8E96] uppercase tracking-wider font-semibold block mb-1">
-              Type
+              {t('tx_label_type')}
             </label>
             <select
               value={filterType}
               onChange={e => setFilterType(e.target.value)}
               className="w-full bg-[#F3F4F6] dark:bg-[#0B0B0D] border border-black/[0.08] dark:border-white/[0.1] rounded-xl px-3 py-1.5 text-xs text-[#0E0E11] dark:text-white focus:outline-none focus:border-black/30 dark:focus:border-[#B9CEE8]"
             >
-              <option value="All" className="bg-white dark:bg-[#17171A]">All Types</option>
-              <option value="expense" className="bg-white dark:bg-[#17171A]">Expense</option>
-              <option value="income" className="bg-white dark:bg-[#17171A]">Income</option>
-              <option value="transfer" className="bg-white dark:bg-[#17171A]">Transfer</option>
+              <option value="All" className="bg-white dark:bg-[#17171A]">{t('tx_all_types')}</option>
+              <option value="expense" className="bg-white dark:bg-[#17171A]">{t('tx_type_expense')}</option>
+              <option value="income" className="bg-white dark:bg-[#17171A]">{t('tx_type_income')}</option>
+              <option value="transfer" className="bg-white dark:bg-[#17171A]">{t('tx_type_transfer')}</option>
             </select>
           </div>
         </div>
@@ -415,13 +419,13 @@ export default function TransactionsPage({
                     : 'border-black/[0.14] dark:border-white/[0.16] text-[#6B7280] dark:text-[#8C8E96]'
                 }`}
               >
-                {useCycleFilter ? 'Filtrando por Ciclo de Corte' : 'Mes Calendario (Click para Ciclo)'}
+                {useCycleFilter ? t('tx_filter_by_cycle') : t('tx_calendar_toggle')}
               </button>
               {activeCycleInfo && (
                 <span className="text-[#0E0E11] dark:text-[#F4F4F6] font-medium tabular-nums">
-                  Ciclo <strong className="dark:text-[#B9CEE8]">{activeCycleInfo.label}</strong>: {activeCycleInfo.periodLabel}
-                  {' · '}Corte {formatShortIsoDate(activeCycleInfo.cutoffDate)}
-                  {activeCycleInfo.dueDate ? ` · Pago ${formatShortIsoDate(activeCycleInfo.dueDate)}` : ''}
+                  {t('tx_cycle_label')} <strong className="dark:text-[#B9CEE8]">{activeCycleInfo.label}</strong>: {activeCycleInfo.periodLabel}
+                  {' · '}{t('tx_cycle_cutoff_short', { date: formatShortIsoDate(activeCycleInfo.cutoffDate, language) })}
+                  {activeCycleInfo.dueDate ? ` · ${t('tx_cycle_due_short', { date: formatShortIsoDate(activeCycleInfo.dueDate, language) })}` : ''}
                 </span>
               )}
             </div>
@@ -431,7 +435,7 @@ export default function TransactionsPage({
                   type="button"
                   onClick={() => handleMonthChange(shiftMonthKey(filterMonth, -1))}
                   className="p-1.5 rounded-full border border-black/[0.1] dark:border-white/[0.12] text-[#0E0E11] dark:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.08] transition cursor-pointer"
-                  title="Ciclo anterior"
+                  title={t('tx_prev_cycle_tip')}
                 >
                   <ChevronLeft className="w-3.5 h-3.5" />
                 </button>
@@ -439,7 +443,7 @@ export default function TransactionsPage({
                   type="button"
                   onClick={() => handleMonthChange(shiftMonthKey(filterMonth, 1))}
                   className="p-1.5 rounded-full border border-black/[0.1] dark:border-white/[0.12] text-[#0E0E11] dark:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.08] transition cursor-pointer"
-                  title="Siguiente ciclo"
+                  title={t('tx_next_cycle_tip')}
                 >
                   <ChevronRight className="w-3.5 h-3.5" />
                 </button>
@@ -455,16 +459,16 @@ export default function TransactionsPage({
           <div className="flex items-center gap-2.5 flex-wrap text-xs">
             <span className="inline-flex items-center gap-1.5 font-semibold text-[#0E0E11] dark:text-[#B9CEE8]">
               <Link2 className="w-4 h-4" />
-              {selectedTxsForLink.length === 1 ? '1 transaction selected' : '2 transactions selected'}
+              {selectedTxsForLink.length === 1 ? t('tx_link_sel_one') : t('tx_link_sel_two')}
             </span>
             <span className="text-[#6B7280] dark:text-[#8C8E96] text-[11px] truncate max-w-md">
               {selectedTxsForLink
-                .map(t => `${t.title} (${currencySymbol}${Number(t.amount || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })})`)
+                .map(item => `${item.title} (${currencySymbol}${Number(item.amount || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })})`)
                 .join('  ↔  ')}
             </span>
             {selectedTxsForLink.length === 2 && hasAlreadyTransferInSelection && (
               <span className="text-[11px] text-amber-600 dark:text-[#ECC7EC] font-medium">
-                (One entry is already a transfer — select 2 unlinked entries to merge, or edit individually)
+                {t('tx_link_already_warn')}
               </span>
             )}
           </div>
@@ -479,7 +483,7 @@ export default function TransactionsPage({
                 className="bg-[#0E0E11] dark:bg-[#B9CEE8] text-white dark:text-[#0E0E11] px-3.5 py-1.5 rounded-full text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer"
               >
                 <Link2 className="w-3.5 h-3.5" />
-                {selectedTxsForLink[0].isTransfer ? 'Re-link Transfer' : 'Attach / Link Transfer'}
+                {selectedTxsForLink[0].isTransfer ? t('tx_link_relink_btn') : t('tx_link_attach_btn')}
               </button>
             )}
             {selectedTxsForLink.length === 2 && !hasAlreadyTransferInSelection && onOpenLinkTransfer && (
@@ -492,7 +496,7 @@ export default function TransactionsPage({
                 className="bg-[#0E0E11] dark:bg-[#B9CEE8] text-white dark:text-[#0E0E11] px-3.5 py-1.5 rounded-full text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer"
               >
                 <ArrowRightLeft className="w-3.5 h-3.5" />
-                Link 2 Selected as Bank Transfer
+                {t('tx_link_pair_two_btn')}
               </button>
             )}
             <button
@@ -500,7 +504,7 @@ export default function TransactionsPage({
               onClick={() => setSelectedIdsForLink([])}
               className="px-3 py-1.5 rounded-full text-xs font-medium border border-black/[0.14] dark:border-white/[0.16] text-[#6B7280] dark:text-[#8C8E96] hover:text-[#0E0E11] dark:hover:text-white transition flex items-center gap-1 cursor-pointer"
             >
-              <X className="w-3.5 h-3.5" /> Clear
+              <X className="w-3.5 h-3.5" /> {t('tx_clear_sel')}
             </button>
           </div>
         </div>
@@ -512,32 +516,32 @@ export default function TransactionsPage({
           <thead className="bg-black/[0.03] dark:bg-white/[0.03] border-b border-black/[0.06] dark:border-white/[0.08] text-[#6B7280] dark:text-[#8C8E96]">
             <tr>
               {canLinkTransfers && (
-                <th className="p-4 w-10 text-center font-semibold" title="Select 1 or 2 entries to link as a bank transfer">
-                  Pair
+                <th className="p-4 w-10 text-center font-semibold" title={t('tx_col_pair_tip')}>
+                  {t('tx_col_pair')}
                 </th>
               )}
-              <th className="p-4 font-semibold">Merchant / Title</th>
-              <th className="p-4 font-semibold">Category</th>
-              <th className="p-4 font-semibold">Account</th>
-              <th className="p-4 font-semibold">Type</th>
-              <th className="p-4 font-semibold">Date</th>
-              <th className="p-4 font-semibold text-right">Amount</th>
-              <th className="p-4 font-semibold text-center">Actions</th>
+              <th className="p-4 font-semibold">{t('tx_col_merchant')}</th>
+              <th className="p-4 font-semibold">{t('tx_col_category')}</th>
+              <th className="p-4 font-semibold">{t('tx_col_account')}</th>
+              <th className="p-4 font-semibold">{t('tx_col_type')}</th>
+              <th className="p-4 font-semibold">{t('tx_col_date')}</th>
+              <th className="p-4 font-semibold text-right">{t('tx_col_amount')}</th>
+              <th className="p-4 font-semibold text-center">{t('tx_col_actions')}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-black/[0.06] dark:divide-white/[0.06]">
             {filteredTransactions.length === 0 ? (
               <tr>
                 <td colSpan={canLinkTransfers ? 8 : 7} className="py-12 text-center text-[#6B7280] dark:text-[#8C8E96]">
-                  No transactions match the selected filters.
+                  {t('tx_no_matches')}
                 </td>
               </tr>
             ) : (
-              filteredTransactions.map(t => {
-                const isSelectedForLink = selectedIdsForLink.includes(t.id);
-                const linkedBudget = t.budgetId ? budgetById[t.budgetId] : undefined;
-                const transferToBudget = t.transferToBudgetId ? budgetById[t.transferToBudgetId] : undefined;
-                const isTransfer = Boolean(t.isTransfer);
+              filteredTransactions.map(txItem => {
+                const isSelectedForLink = selectedIdsForLink.includes(txItem.id);
+                const linkedBudget = txItem.budgetId ? budgetById[txItem.budgetId] : undefined;
+                const transferToBudget = txItem.transferToBudgetId ? budgetById[txItem.transferToBudgetId] : undefined;
+                const isTransfer = Boolean(txItem.isTransfer);
                 const cardBudget =
                   linkedBudget?.accountType === 'credit_card'
                     ? linkedBudget
@@ -545,24 +549,25 @@ export default function TransactionsPage({
                     ? transferToBudget
                     : undefined;
                 const cardCutoffDay = cardBudget ? parseDayOfMonth(cardBudget.cutoffDate) : null;
-                const isCardPay = Boolean(cardBudget && isCreditCardPaymentTx(t, cardBudget));
+                const isCardPay = Boolean(cardBudget && isCreditCardPaymentTx(txItem, cardBudget));
                 const txCycleKey = cardBudget
-                  ? getCreditCardTransactionDisplayCycleKey(t, cardBudget, cardCutoffDay)
+                  ? getCreditCardTransactionDisplayCycleKey(txItem, cardBudget, cardCutoffDay)
                   : null;
                 const { displayTitle, displayNotes } = getCleanTransactionDisplay(
-                  t,
+                  txItem,
                   linkedBudget,
-                  transferToBudget
+                  transferToBudget,
+                  language
                 );
-                const isDebtPay = isDebtPaymentTransfer(t, budgets || []);
-                const isPureTransfer = isPureInternalTransfer(t, budgets || []);
+                const isDebtPay = isDebtPaymentTransfer(txItem, budgets || []);
+                const isPureTransfer = isPureInternalTransfer(txItem, budgets || []);
                 const displayCategory = isDebtPay
-                  ? getTransactionExpenseCategory(t, budgets || [])
-                  : t.category;
+                  ? getTransactionExpenseCategory(txItem, budgets || [])
+                  : txItem.category;
 
                 return (
                   <tr
-                    key={t.id}
+                    key={txItem.id}
                     className={`hover:bg-black/[0.02] dark:hover:bg-white/[0.03] transition group ${
                       isSelectedForLink ? 'bg-[#B9CEE8]/10' : ''
                     }`}
@@ -571,9 +576,9 @@ export default function TransactionsPage({
                       <td className="p-4 text-center">
                         <button
                           type="button"
-                          onClick={() => toggleSelectForLink(t.id)}
+                          onClick={() => toggleSelectForLink(txItem.id)}
                           className="text-[#6B7280] dark:text-[#8C8E96] hover:text-[#0E0E11] dark:hover:text-[#B9CEE8] transition p-0.5 rounded cursor-pointer"
-                          title={isSelectedForLink ? 'Unselect' : 'Select to link/pair bank transfer'}
+                          title={isSelectedForLink ? t('tx_unselect_tip') : t('tx_select_pair_tip')}
                         >
                           {isSelectedForLink ? (
                             <CheckSquare className="w-4 h-4 text-[#0E0E11] dark:text-[#B9CEE8]" />
@@ -588,38 +593,38 @@ export default function TransactionsPage({
                         <span>{displayTitle}</span>
                         {isPureTransfer && (
                           <span className="text-[10px] font-semibold text-[#0E0E11] dark:text-[#B9CEE8]">
-                            · Transfer
+                            · {t('tx_badge_transfer')}
                           </span>
                         )}
-                        {(t.isLoanPayment || isDebtPay) && (
+                        {(txItem.isLoanPayment || isDebtPay) && (
                           <span className="text-[10px] font-semibold text-rose-600 dark:text-rose-400">
-                            · {transferToBudget?.accountType === 'loan' || linkedBudget?.accountType === 'loan' ? 'Pago Préstamo' : 'Pago Tarjeta'}
+                            · {transferToBudget?.accountType === 'loan' || linkedBudget?.accountType === 'loan' ? t('tx_badge_loan_payment') : t('tx_badge_card_payment')}
                           </span>
                         )}
                         {txCycleKey && (
                           <span className="text-[10px] text-[#6B7280] dark:text-[#8C8E96] tabular-nums">
-                            · {isCardPay ? `Aplica Ciclo ${txCycleKey}` : `Ciclo ${txCycleKey}`}
+                            · {isCardPay ? t('tx_badge_applies_cycle', { cycle: txCycleKey }) : t('tx_badge_cycle', { cycle: txCycleKey })}
                           </span>
                         )}
-                        {t.sharedWithEmails && t.sharedWithEmails.length > 0 && (
+                        {txItem.sharedWithEmails && txItem.sharedWithEmails.length > 0 && (
                           <span
                             className="text-[10px] font-semibold text-[#0071E3] dark:text-[#B9CEE8]"
-                            title={`Shared with ${t.sharedWithEmails.join(', ')}`}
+                            title={t('tx_shared_with_tip', { emails: txItem.sharedWithEmails.join(', ') })}
                           >
-                            · Shared{t.createdByName ? ` (${t.createdByName})` : t.createdByEmail ? ` (${t.createdByEmail})` : ''}
+                            · {t('tx_badge_shared')}{txItem.createdByName ? ` (${txItem.createdByName})` : txItem.createdByEmail ? ` (${txItem.createdByEmail})` : ''}
                           </span>
                         )}
-                        {onOpenLinkTransfer && pairByTxId.has(t.id) && (
+                        {onOpenLinkTransfer && pairByTxId.has(txItem.id) && (
                           <button
                             type="button"
                             onClick={() => {
-                              const match = pairByTxId.get(t.id)!;
+                              const match = pairByTxId.get(txItem.id)!;
                               onOpenLinkTransfer(match.pair.primaryTx, match.pair.partnerTx);
                             }}
                             className="inline-flex items-center gap-1 border border-[#B9CEE8]/50 text-[#0E0E11] dark:text-[#B9CEE8] hover:bg-[#B9CEE8]/15 px-2 py-0.5 rounded-full text-[10px] font-semibold transition cursor-pointer"
-                            title={`Similar entry found: ${pairByTxId.get(t.id)!.counterpart.title}`}
+                            title={t('tx_similar_match_tip', { title: pairByTxId.get(txItem.id)!.counterpart.title })}
                           >
-                            <Link2 className="w-2.5 h-2.5" /> Similar Match
+                            <Link2 className="w-2.5 h-2.5" /> {t('tx_similar_match_btn')}
                           </button>
                         )}
                       </div>
@@ -628,16 +633,16 @@ export default function TransactionsPage({
                           {displayNotes}
                         </span>
                       )}
-                      {(typeof t.loanPrincipalPaid === 'number' || typeof t.loanInterestPaid === 'number') && (
+                      {(typeof txItem.loanPrincipalPaid === 'number' || typeof txItem.loanInterestPaid === 'number') && (
                         <span className="text-[10px] text-[#6B7280] dark:text-[#ECC7EC] block mt-0.5 font-mono-num">
-                          Principal: {currencySymbol}{(Number(t.loanPrincipalPaid) || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                          {t('tx_principal_short')}: {currencySymbol}{(Number(txItem.loanPrincipalPaid) || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
                           {' · '}
-                          Interest: {currencySymbol}{(Number(t.loanInterestPaid) || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                          {t('tx_interest_short')}: {currencySymbol}{(Number(txItem.loanInterestPaid) || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
                         </span>
                       )}
                     </td>
                     <td className="p-4 text-[#0E0E11] dark:text-[#F4F4F6] text-[11px] font-medium">
-                      {displayCategory}
+                      {tCat(displayCategory)}
                     </td>
                     <td className="p-4">
                       {isTransfer && linkedBudget && transferToBudget ? (
@@ -663,80 +668,80 @@ export default function TransactionsPage({
                     </td>
                     <td className="p-4 uppercase font-semibold text-[10px]">
                       {isDebtPay ? (
-                        <span className="text-rose-600 dark:text-rose-400">EXPENSE (DEBT)</span>
+                        <span className="text-rose-600 dark:text-rose-400">{t('tx_type_debt_expense')}</span>
                       ) : isPureTransfer ? (
-                        <span className="text-[#0E0E11] dark:text-[#B9CEE8]">TRANSFER</span>
+                        <span className="text-[#0E0E11] dark:text-[#B9CEE8]">{t('tx_type_label_transfer')}</span>
                       ) : (
-                        <span className={t.type === 'income' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}>
-                          {t.type}
+                        <span className={txItem.type === 'income' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}>
+                          {txItem.type === 'income' ? t('tx_type_label_income') : t('tx_type_label_expense')}
                         </span>
                       )}
                     </td>
-                    <td className="p-4 text-[#6B7280] dark:text-[#8C8E96] font-mono-num">{t.date}</td>
+                    <td className="p-4 text-[#6B7280] dark:text-[#8C8E96] font-mono-num">{txItem.date}</td>
                     <td
                       className={`p-4 text-right font-semibold font-mono-num ${
                         isPureTransfer
                           ? 'text-[#0E0E11] dark:text-[#B9CEE8]'
-                          : t.type === 'income'
+                          : txItem.type === 'income'
                           ? 'text-emerald-600 dark:text-emerald-400'
                           : 'text-[#0E0E11] dark:text-white'
                       }`}
                     >
-                      {isPureTransfer ? '' : t.type === 'income' ? '+' : '-'}
-                      {currencySymbol}{t.amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      {isPureTransfer ? '' : txItem.type === 'income' ? '+' : '-'}
+                      {currencySymbol}{txItem.amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </td>
                     <td className="p-4 text-center">
                       <div className="flex items-center justify-center gap-1">
                         {canLinkTransfers && onOpenLinkTransfer && (
                           <button
                             type="button"
-                            onClick={() => onOpenLinkTransfer(t)}
+                            onClick={() => onOpenLinkTransfer(txItem)}
                             className={`p-1.5 rounded-full hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition cursor-pointer ${
-                              t.isTransfer
+                              txItem.isTransfer
                                 ? 'text-[#0E0E11] dark:text-[#B9CEE8]'
                                 : 'text-[#6B7280] dark:text-[#8C8E96] hover:text-[#0E0E11] dark:hover:text-white'
                             }`}
-                            title={t.isTransfer ? 'Re-link / Edit transfer accounts' : 'Attach / Link bank transfer'}
+                            title={txItem.isTransfer ? t('tx_relink_row_tip') : t('tx_attach_row_tip')}
                           >
                             <Link2 className="w-3.5 h-3.5" />
                           </button>
                         )}
                         <button
                           type="button"
-                          onClick={() => onOpenEditTx(t)}
+                          onClick={() => onOpenEditTx(txItem)}
                           className="text-[#6B7280] dark:text-[#8C8E96] hover:text-[#0E0E11] dark:hover:text-white p-1.5 rounded-full hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition cursor-pointer"
-                          title="Edit transaction"
+                          title={t('tx_edit_row_tip')}
                         >
                           <Pencil className="w-3.5 h-3.5" />
                         </button>
-                        {confirmDeleteId === t.id ? (
+                        {confirmDeleteId === txItem.id ? (
                           <div className="flex items-center gap-1 shrink-0">
                             <button
                               type="button"
                               onClick={() => {
                                 setConfirmDeleteId(null);
-                                onDeleteTx(t.id);
+                                onDeleteTx(txItem.id);
                               }}
                               className="text-[10px] bg-[#FF3B30] hover:bg-rose-600 text-white px-2 py-1 rounded-full font-semibold transition cursor-pointer"
-                              title="Confirm Delete"
+                              title={t('common_confirm_delete')}
                             >
-                              Delete
+                              {t('common_delete')}
                             </button>
                             <button
                               type="button"
                               onClick={() => setConfirmDeleteId(null)}
                               className="text-[10px] bg-[#F2F2F7] dark:bg-white/10 text-[#86868B] hover:text-[#1D1D1F] dark:hover:text-white px-1.5 py-1 rounded-full font-semibold transition cursor-pointer"
-                              title="Cancel"
+                              title={t('common_cancel')}
                             >
-                              Cancel
+                              {t('common_cancel')}
                             </button>
                           </div>
                         ) : (
                           <button
                             type="button"
-                            onClick={() => setConfirmDeleteId(t.id)}
+                            onClick={() => setConfirmDeleteId(txItem.id)}
                             className="text-[#6B7280] dark:text-[#8C8E96] hover:text-rose-500 p-1.5 rounded-full hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition cursor-pointer"
-                            title="Delete transaction"
+                            title={t('tx_delete_row_tip')}
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>

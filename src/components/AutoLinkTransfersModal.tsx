@@ -15,6 +15,7 @@ import {
 import { Budget } from './BudgetsPage';
 import { Transaction } from './DashboardPage';
 import { findSimilarTransferPairs, TransferMatchCandidate } from '../utils/financeMath';
+import { useTranslation } from '../i18n/LanguageContext';
 
 interface AutoLinkTransfersModalProps {
   isOpen: boolean;
@@ -52,9 +53,10 @@ export default function AutoLinkTransfersModal({
   currencySymbol,
   onAttachPairs
 }: AutoLinkTransfersModalProps) {
+  const { t, language } = useTranslation();
   const detectedPairs = useMemo(
-    () => (isOpen ? findSimilarTransferPairs(transactions, budgets) : []),
-    [isOpen, transactions, budgets]
+    () => (isOpen ? findSimilarTransferPairs(transactions, budgets, language) : []),
+    [isOpen, transactions, budgets, language]
   );
 
   const [selectedPairIds, setSelectedPairIds] = useState<string[]>([]);
@@ -144,15 +146,16 @@ export default function AutoLinkTransfersModal({
           <div>
             <h3 className="text-lg font-semibold tracking-tight text-[#0E0E11] dark:text-white flex items-center gap-2">
               <GitCompareArrows className="w-4 h-4 text-[#0E0E11] dark:text-[#B9CEE8]" />
-              Auto-Match &amp; Attach Similar Transfers
+              {t('modal_autolink_heading')}
             </h3>
             <p className="text-[11px] text-[#86868B] mt-0.5">
-              Finds matching transfer or payment entries across your banks, cards, and loans so you can attach and merge duplicates into single clean transfers.
+              {t('modal_autolink_desc')}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
+            aria-label={t('common_close')}
             className="w-8 h-8 rounded-full bg-[#F2F2F7] hover:bg-[#E5E5EA] dark:bg-white/10 dark:hover:bg-white/20 flex items-center justify-center text-[#86868B] hover:text-[#1D1D1F] dark:hover:text-white transition shrink-0"
           >
             <X className="w-4 h-4" />
@@ -173,11 +176,13 @@ export default function AutoLinkTransfersModal({
                 <Square className="w-4 h-4 text-[#86868B]" />
               )}
               <span>
-                {selectedPairIds.length} of {detectedPairs.length} similar {detectedPairs.length === 1 ? 'pair' : 'pairs'} selected
+                {detectedPairs.length === 1
+                  ? t('modal_autolink_sel_count', { selected: selectedPairIds.length, total: detectedPairs.length })
+                  : t('modal_autolink_sel_count_many', { selected: selectedPairIds.length, total: detectedPairs.length })}
               </span>
             </button>
             <span className="text-[11px] text-[#86868B]">
-              Merges duplicate entries & keeps account balances exact
+              {t('modal_autolink_keeps_exact')}
             </span>
           </div>
         )}
@@ -190,10 +195,10 @@ export default function AutoLinkTransfersModal({
                 <CheckCircle2 className="w-6 h-6 text-[#248A3D] dark:text-[#34C759]" />
               </div>
               <p className="text-sm font-semibold text-[#1D1D1F] dark:text-white">
-                All transfers look cleanly attached
+                {t('modal_autolink_all_clean_title')}
               </p>
               <p className="text-xs text-[#86868B] max-w-md leading-relaxed">
-                No unlinked matching transfer or duplicate payment pairs were found within ±5 days across your accounts. You can still pair any two transactions manually using the checkboxes in the ledger.
+                {t('modal_autolink_all_clean_desc')}
               </p>
             </div>
           ) : (
@@ -244,10 +249,10 @@ export default function AutoLinkTransfersModal({
                         }`}
                       >
                         {pair.confidence === 'exact'
-                          ? 'Exact Match'
+                          ? t('modal_autolink_conf_exact')
                           : pair.confidence === 'high'
-                          ? 'High Match'
-                          : 'Possible Match'}
+                          ? t('modal_autolink_conf_high')
+                          : t('modal_autolink_conf_possible')}
                       </span>
                       {pair.reasons.map(r => (
                         <span
@@ -264,9 +269,9 @@ export default function AutoLinkTransfersModal({
                         type="button"
                         onClick={() => toggleSwap(pair.id)}
                         className="text-[10px] font-semibold text-[#0071E3] dark:text-[#5AC8FA] hover:underline flex items-center gap-1"
-                        title="Swap From / To direction"
+                        title={t('modal_autolink_swap_tip')}
                       >
-                        <ArrowRightLeft className="w-3 h-3" /> Swap
+                        <ArrowRightLeft className="w-3 h-3" /> {t('modal_swap')}
                       </button>
                       <button
                         type="button"
@@ -274,7 +279,7 @@ export default function AutoLinkTransfersModal({
                         onClick={() => handleAttachSingle(pair)}
                         className="bg-white dark:bg-[#1C1C1E] hover:bg-[#0071E3] hover:text-white border border-black/[0.08] dark:border-white/15 text-[#0071E3] dark:text-[#5AC8FA] px-2.5 py-1 rounded-full text-[10px] font-semibold transition flex items-center gap-1"
                       >
-                        <Link2 className="w-3 h-3" /> Attach
+                        <Link2 className="w-3 h-3" /> {t('modal_autolink_attach_btn')}
                       </button>
                     </div>
                   </div>
@@ -286,7 +291,7 @@ export default function AutoLinkTransfersModal({
                       <div className="flex items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#6E6E73] dark:text-zinc-300 truncate">
                           <AccountBadgeIcon accountType={leftAcc?.accountType} />
-                          FROM: {fromAcc?.name || fromAcc?.category || 'Source'}
+                          {t('modal_autolink_from_prefix')} {fromAcc?.name || fromAcc?.category || t('modal_autolink_src_fallback')}
                         </span>
                         <span
                           className={`text-xs font-bold tabular-nums shrink-0 ${
@@ -307,7 +312,13 @@ export default function AutoLinkTransfersModal({
                       </p>
                       <div className="flex items-center justify-between text-[10px] text-[#86868B] tabular-nums">
                         <span>{leftTx.date}</span>
-                        <span>{leftTx.isTransfer ? 'Already Transfer' : leftTx.type?.toUpperCase()}</span>
+                        <span>
+                          {leftTx.isTransfer
+                            ? t('modal_autolink_already_transfer')
+                            : leftTx.type === 'income'
+                            ? t('tx_type_label_income')
+                            : t('tx_type_label_expense')}
+                        </span>
                       </div>
                     </div>
 
@@ -323,7 +334,7 @@ export default function AutoLinkTransfersModal({
                       <div className="flex items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#0071E3] dark:text-[#5AC8FA] truncate">
                           <AccountBadgeIcon accountType={rightAcc?.accountType} />
-                          TO: {toAcc?.name || toAcc?.category || 'Destination'}
+                          {t('modal_autolink_to_prefix')} {toAcc?.name || toAcc?.category || t('modal_autolink_dst_fallback')}
                         </span>
                         <span
                           className={`text-xs font-bold tabular-nums shrink-0 ${
@@ -345,7 +356,7 @@ export default function AutoLinkTransfersModal({
                       <div className="flex items-center justify-between text-[10px] text-[#86868B] tabular-nums">
                         <span>{rightTx.date}</span>
                         <span>
-                          {toIsDebt ? 'Counts as Debt Payment' : 'Internal Transfer'}
+                          {toIsDebt ? t('modal_autolink_counts_debt') : t('modal_autolink_internal')}
                         </span>
                       </div>
                     </div>
@@ -363,7 +374,7 @@ export default function AutoLinkTransfersModal({
             onClick={onClose}
             className="bg-[#F2F2F7] hover:bg-[#E5E5EA] dark:bg-[#2C2C2E] dark:hover:bg-white/15 text-[#1D1D1F] dark:text-white px-5 py-2.5 rounded-full text-xs font-semibold transition"
           >
-            Close
+            {t('common_close')}
           </button>
           {detectedPairs.length > 0 && (
             <button
@@ -374,8 +385,8 @@ export default function AutoLinkTransfersModal({
             >
               <Link2 className="w-3.5 h-3.5" />
               {isSubmitting
-                ? 'Attaching Transfers...'
-                : `Attach & Merge Selected (${selectedPairIds.length})`}
+                ? t('modal_autolink_attaching')
+                : t('modal_autolink_attach_sel', { count: selectedPairIds.length })}
             </button>
           )}
         </div>
