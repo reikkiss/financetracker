@@ -24,8 +24,15 @@ import {
   isCreditCardRefundOrCashbackTx,
   isCreditCardBillPaymentLabel,
   formatShortIsoDate,
+  getTodayIsoLocal,
   shiftMonthKey
 } from '../utils/financeMath';
+import {
+  DateOrder,
+  detectDateOrder,
+  parseFlexibleDate,
+  stripDatesFromTitle
+} from '../utils/pdfStatementParser';
 import { useTranslation } from '../i18n/LanguageContext';
 import { getLocale } from '../i18n/translations';
 
@@ -193,25 +200,24 @@ function parseCsvLine(line: string, delimiter: string): string[] {
   return cells;
 }
 
-function normalizeDateToIso(raw: string): string {
+function normalizeDateToIso(
+  raw: string,
+  fallbackYear: number,
+  fallbackMonth: number,
+  dateOrder: DateOrder = 'DMY'
+): string {
   const s = (raw || '').trim();
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-  const slashMatch = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
-  if (slashMatch) {
-    const p1 = Number(slashMatch[1]);
-    const p2 = Number(slashMatch[2]);
-    let yr = Number(slashMatch[3]);
-    if (yr < 100) yr += 2000;
-    const isDayFirst = p1 > 12;
-    const month = isDayFirst ? p2 : p1;
-    const day = isDayFirst ? p1 : p2;
-    return `${yr}-${String(Math.min(12, Math.max(1, month))).padStart(2, '0')}-${String(Math.min(31, Math.max(1, day))).padStart(2, '0')}`;
-  }
+  const parsedFlex = parseFlexibleDate(s, fallbackYear, fallbackMonth, dateOrder);
+  if (parsedFlex) return parsedFlex;
   const parsed = new Date(s);
   if (!isNaN(parsed.getTime())) {
-    return parsed.toISOString().split('T')[0];
+    const y = parsed.getFullYear();
+    const m = String(parsed.getMonth() + 1).padStart(2, '0');
+    const d = String(parsed.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
   }
-  return new Date().toISOString().split('T')[0];
+  return getTodayIsoLocal();
 }
 
 function parseCsvTransactionsLocally(
@@ -235,17 +241,26 @@ function parseCsvTransactionsLocally(
 
   const findCol = (patterns: string[]) => headers.findIndex(h => patterns.some(p => h.includes(p)));
   const dateIdx = findCol(['date', 'fecha', 'posted']);
-  const titleIdx = findCol(['desc', 'merchant', 'title', 'name', 'memo', 'concept', 'detail', 'narration']);
+  const titleIdx = findCol(['desc', 'merchant', 'title', 'name', 'memo', 'concept', 'detail', 'detalle', 'movimiento', 'narration']);
   const amountIdx = findCol(['amount', 'monto', 'value', 'total', 'importe']);
   const debitIdx = findCol(['debit', 'cargo', 'withdrawal', 'outflow', 'retiro', 'salida']);
   const creditIdx = findCol(['credit', 'abono', 'deposit', 'inflow', 'entrada']);
   const catIdx = findCol(['cat']);
   const typeIdx = findCol(['type', 'tipo', 'naturaleza']);
 
+  const parsedRows = lines.slice(1).map(line => parseCsvLine(line, delimiter)).filter(cols => cols.length >= 2);
+  const now = new Date();
+  const fallbackYear = now.getFullYear();
+  const fallbackMonth = now.getMonth() + 1;
+  const dateSamples = parsedRows.map(cols => (dateIdx >= 0 ? cols[dateIdx] : cols[0]) || '').filter(Boolean);
+  const csvDateOrder = detectDateOrder(dateSamples, headers.join(' '), undefined);
+
+  const isDateLikeCell = (val: string) =>
+    Boolean(parseFlexibleDate((val || '').trim(), fallbackYear, fallbackMonth, csvDateOrder));
+
   const results: any[] = [];
-  for (let i = 1; i < lines.length; i++) {
-    const cols = parseCsvLine(lines[i], delimiter);
-    if (cols.length < 2) continue;
+  for (let i = 0; i < parsedRows.length; i++) {
+    const cols = parsedRows[i];
 
     const cleanNum = (val: string) => {
       let cleaned = (val || '').trim().replace(/[^0-9.,-]/g, '');
@@ -307,8 +322,28 @@ function parseCsvTransactionsLocally(
 
     if (amount <= 0) continue;
 
-    const title = ((titleIdx >= 0 ? cols[titleIdx] : cols[1]) || defaultTitle).slice(0, 180);
-    const date = normalizeDateToIso(dateIdx >= 0 ? cols[dateIdx] : cols[0]);
+    const date = normalizeDateToIso(dateIdx >= 0 ? cols[dateIdx] : cols[0], fallbackYear, fallbackMonth, csvDateOrder);
+    let rawTitleCell = titleIdx >= 0 ? cols[titleIdx] : '';
+    if (!rawTitleCell) {
+      // Skip date columns (e.g. second "Fecha Posteo" column) and numeric/amount columns when falling back
+      const excluded = new Set([dateIdx, amountIdx, debitIdx, creditIdx, catIdx, typeIdx].filter(idx => idx >= 0));
+      const fallbackIdx = cols.findIndex((cell, idx) => {
+        if (excluded.has(idx)) return false;
+        const trimmed = (cell || '').trim();
+        if (!trimmed) return false;
+        if (isDateLikeCell(trimmed)) return false;
+        if (/^[+\-\(]?\$?[\d.,]+\)?$/.test(trimmed)) return false;
+        return true;
+      });
+      rawTitleCell = fallbackIdx >= 0 ? cols[fallbackIdx] : '';
+    }
+    const cleanedTitle = stripDatesFromTitle(rawTitleCell, {
+      rowDate: date,
+      fallbackYear,
+      fallbackMonth,
+      dateOrder: csvDateOrder
+    });
+    const title = (cleanedTitle || rawTitleCell.trim() || defaultTitle).slice(0, 180);
     const rawCat = catIdx >= 0 ? cols[catIdx] : '';
     const matchedCat =
       fallbackCategories.find(c => c.toLowerCase() === rawCat.trim().toLowerCase()) ||
@@ -471,7 +506,7 @@ export default function StatementUploadModal({
       const extracted: ImportedTransactionDraft[] = (data.transactions || []).map((txRow: any, idx: number) => {
         const title = txRow.title || t('common_transaction');
         const amount = Number(txRow.amount) || 0;
-        const date = txRow.date || new Date().toISOString().split('T')[0];
+        const date = txRow.date || getTodayIsoLocal();
         const rowType: 'income' | 'expense' = txRow.type === 'income' ? 'income' : 'expense';
         const key = makeTxDedupKey(title, amount, date, rowType);
         const remaining = existingCounts.get(key) || 0;

@@ -56,7 +56,10 @@ interface ColumnLayoutHints {
   balanceX: number | null;
   hasRunningBalanceTable: boolean;
   openingBalance: number | null;
+  preferSecondDate: boolean;
 }
+
+export type DateOrder = 'DMY' | 'MDY';
 
 const MONTH_MAP: Record<string, number> = {
   jan: 1, january: 1, ene: 1, enero: 1,
@@ -76,39 +79,407 @@ const MONTH_MAP: Record<string, number> = {
 const MONTH_TEXT_PATTERN =
   '(?:ene(?:ro)?|feb(?:ruary|rero)?|mar(?:ch|zo)?|abr(?:il)?|may(?:o)?|jun(?:e|io)?|jul(?:y|io)?|ago(?:sto)?|sep(?:t(?:ember|iembre)?|tiembre)?|set(?:iembre)?|oct(?:ober|ubre)?|nov(?:ember|iembre)?|dic(?:iembre)?|jan(?:uary)?|apr(?:il)?|aug(?:ust)?|dec(?:ember)?)';
 
+const NON_DATE_RATIO_RE = /^(?:24\/7|7\/24)$/;
+const INSTALLMENT_PREFIX_RE = /(?:cuota|parcela|quota|installment|mes|no\.?|nro\.?|num\.?|#)\s*$/i;
+
+function isValidCalendarDate(year: number, month: number, day: number): boolean {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
+  if (year < 1995 || year > 2050 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const maxDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return day <= maxDay;
+}
+
+function resolveYearForMonth(month: number, fallbackYear: number, fallbackMonth: number): number {
+  if (fallbackMonth <= 3 && month >= 10) return fallbackYear - 1;
+  if (fallbackMonth >= 11 && month <= 2) return fallbackYear + 1;
+  return fallbackYear;
+}
+
+function formatIsoYmd(year: number, month: number, day: number): string {
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+function buildCoreDateGroupSource(): string {
+  const iso = `\\d{4}[\\/\\-\\.]\\d{1,2}[\\/\\-\\.]\\d{1,2}`;
+  const dmyCompact = `\\d{1,2}${MONTH_TEXT_PATTERN}(?:(?:19\\d{2}|20[0-3]\\d)|\\d{2})?(?![a-zA-Z0-9\\/\\-\\.,:])`;
+  const dmyText = `\\d{1,2}(?:\\s+del?\\s+|[\\s\\-\\/\\.])${MONTH_TEXT_PATTERN}\\.?(?:(?:\\s+del?\\s+|[\\-\\/\\.])(?:(?:19\\d{2}|20[0-3]\\d)|\\d{2}(?![\\d\\/\\-\\.,:]))|\\s+(?:19\\d{2}|20[0-3]\\d)(?![.,]\\d)|\\s+\\d{2}(?![\\d\\/\\-\\.,:]|\\s+(?:del?\\s+)?${MONTH_TEXT_PATTERN}\\b))?`;
+  const mdyCompact = `${MONTH_TEXT_PATTERN}\\d{1,2}(?:(?:19\\d{2}|20[0-3]\\d)|\\d{2})?(?![a-zA-Z0-9\\/\\-\\.,:])`;
+  const mdyText = `${MONTH_TEXT_PATTERN}\\.?(?:\\s+|[\\-\\/\\.])\\d{1,2}(?:(?:\\s*,\\s*|[\\-\\/\\.])(?:(?:19\\d{2}|20[0-3]\\d)|\\d{2}(?![\\d\\/\\-\\.,:]))|\\s+(?:19\\d{2}|20[0-3]\\d)(?![.,]\\d)|\\s+\\d{2}(?![\\d\\/\\-\\.,:]|\\s+(?:del?\\s+)?${MONTH_TEXT_PATTERN}\\b))?`;
+  const numFull = `\\d{1,2}[\\/\\-\\.]\\d{1,2}[\\/\\-\\.](?:19\\d{2}|20[0-3]\\d|\\d{2})(?![\\d\\/\\-\\.])`;
+  const numShort = `\\d{1,2}[\\/\\-\\.]\\d{1,2}(?![\\d\\/\\-\\.,])`;
+  return `(?:${iso}|${dmyCompact}|${dmyText}|${mdyCompact}|${mdyText}|${numFull}|${numShort})`;
+}
+
+const CORE_DATE_GROUP = buildCoreDateGroupSource();
+const HEADER_FULL_DATE_RE = new RegExp(
+  `\\b((?:\\d{4}[\\/\\-\\.]\\d{1,2}[\\/\\-\\.]\\d{1,2})|(?:\\d{1,2}(?:\\s+del?\\s+|[\\s\\-\\/\\.])${MONTH_TEXT_PATTERN}\\.?(?:\\s+del?\\s+|[\\s\\-\\/\\.,]*)(?:19\\d{2}|20[0-3]\\d|\\d{2}))|(?:${MONTH_TEXT_PATTERN}\\.?[\\s\\-\\/\\.]+\\d{1,2}(?:\\s*,?\\s*|\\-\\/\\.)(?:19\\d{2}|20[0-3]\\d|\\d{2}))|(?:\\d{1,2}[\\/\\-\\.]\\d{1,2}[\\/\\-\\.](?:19\\d{2}|20[0-3]\\d|\\d{2})))\\b`,
+  'gi'
+);
+
+function parseFlexibleDateWithMeta(
+  raw: string,
+  fallbackYear: number,
+  fallbackMonth: number,
+  dateOrder: DateOrder = 'DMY'
+): { iso: string; usedChars: number } | null {
+  const s = raw.trim().replace(/[.,;:]+$/, '');
+  if (!s || NON_DATE_RATIO_RE.test(s)) return null;
+
+  // YYYY-MM-DD or YYYY/MM/DD or YYYY.MM.DD
+  const iso = s.match(/^(\d{4})[\/\-\.](\d{1,2})[\/\-\.](\d{1,2})$/);
+  if (iso) {
+    const y = Number(iso[1]);
+    const m = Number(iso[2]);
+    const d = Number(iso[3]);
+    if (isValidCalendarDate(y, m, d)) {
+      return { iso: formatIsoYmd(y, m, d), usedChars: raw.length };
+    }
+    return null;
+  }
+
+  // DD MMM YYYY, DD-MMM-YYYY, DD de MMM del YYYY, DD MMM, DD/MMM, or compact DDMmm / DDMmmYY / DDMmmYYYY
+  const dmyText = s.match(
+    /^(\d{1,2})(\s+del?\s+|[\s\-\/\.]*)([a-záéíóúñ]{3,12})\.?(?:(\s+del?\s+|[\s\-\/\.,]*)(\d{2,4}))?$/i
+  );
+  if (dmyText) {
+    const d = Number(dmyText[1]);
+    const mKey = dmyText[3].toLowerCase().replace('.', '');
+    const m = MONTH_MAP[mKey];
+    if (m && d >= 1 && d <= 31) {
+      const yearSep = dmyText[4] || '';
+      const rawYear = dmyText[5] || '';
+      if (rawYear) {
+        let y = Number(rawYear);
+        const isTwoDigit = rawYear.length === 2;
+        if (isTwoDigit) y += 2000;
+        const hasExplicitSep = /[\/\-\.,]|\bdel?\b/i.test(yearSep) || dmyText[2] === '';
+        const isPlausible =
+          rawYear.length === 4
+            ? y >= 1995 && y <= 2040
+            : hasExplicitSep
+            ? y >= 2000 && y <= new Date().getFullYear() + 2
+            : Math.abs(y - fallbackYear) <= 3;
+        if (isPlausible && isValidCalendarDate(y, m, d)) {
+          return { iso: formatIsoYmd(y, m, d), usedChars: raw.length };
+        }
+        // Space-separated implausible 2-digit number after month (e.g. "15 NOV 08 CAFE") -> treat only "15 NOV" as date
+        if (isTwoDigit && !hasExplicitSep) {
+          const fallbackY = resolveYearForMonth(m, fallbackYear, fallbackMonth);
+          if (isValidCalendarDate(fallbackY, m, d)) {
+            const withoutYear = raw.replace(/\s+\d{2}\s*$/, '');
+            return { iso: formatIsoYmd(fallbackY, m, d), usedChars: withoutYear.length };
+          }
+        }
+        return null;
+      }
+      const y = resolveYearForMonth(m, fallbackYear, fallbackMonth);
+      if (isValidCalendarDate(y, m, d)) {
+        return { iso: formatIsoYmd(y, m, d), usedChars: raw.length };
+      }
+    }
+  }
+
+  // MMM DD, YYYY or MMM DD or compact OCT08 / OCT0826 / OCT082026
+  const mdyText = s.match(
+    /^([a-záéíóúñ]{3,12})\.?([\s\-\/\.]*)(\d{1,2})(?:([\s\-\/\.,]+)(\d{2,4}))?$/i
+  );
+  if (mdyText) {
+    const mKey = mdyText[1].toLowerCase().replace('.', '');
+    const m = MONTH_MAP[mKey];
+    const d = Number(mdyText[3]);
+    if (m && d >= 1 && d <= 31) {
+      const yearSep = mdyText[4] || '';
+      const rawYear = mdyText[5] || '';
+      if (rawYear) {
+        let y = Number(rawYear);
+        const isTwoDigit = rawYear.length === 2;
+        if (isTwoDigit) y += 2000;
+        const hasExplicitSep = /[\/\-\.,]/.test(yearSep);
+        const isPlausible =
+          rawYear.length === 4
+            ? y >= 1995 && y <= 2040
+            : hasExplicitSep
+            ? y >= 2000 && y <= new Date().getFullYear() + 2
+            : Math.abs(y - fallbackYear) <= 3;
+        if (isPlausible && isValidCalendarDate(y, m, d)) {
+          return { iso: formatIsoYmd(y, m, d), usedChars: raw.length };
+        }
+        if (isTwoDigit && !hasExplicitSep) {
+          const fallbackY = resolveYearForMonth(m, fallbackYear, fallbackMonth);
+          if (isValidCalendarDate(fallbackY, m, d)) {
+            const withoutYear = raw.replace(/\s+\d{2}\s*$/, '');
+            return { iso: formatIsoYmd(fallbackY, m, d), usedChars: withoutYear.length };
+          }
+        }
+        return null;
+      }
+      const y = resolveYearForMonth(m, fallbackYear, fallbackMonth);
+      if (isValidCalendarDate(y, m, d)) {
+        return { iso: formatIsoYmd(y, m, d), usedChars: raw.length };
+      }
+    }
+  }
+
+  // Numeric with year: DD/MM/YYYY or MM/DD/YYYY
+  const numericFull = s.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})$/);
+  if (numericFull) {
+    const p1 = Number(numericFull[1]);
+    const p2 = Number(numericFull[2]);
+    let y = Number(numericFull[3]);
+    if (numericFull[3].length === 2) y += 2000;
+    let day = dateOrder === 'MDY' ? p2 : p1;
+    let month = dateOrder === 'MDY' ? p1 : p2;
+    if (month > 12 && day >= 1 && day <= 12) {
+      const tmp = month;
+      month = day;
+      day = tmp;
+    }
+    if (isValidCalendarDate(y, month, day)) {
+      return { iso: formatIsoYmd(y, month, day), usedChars: raw.length };
+    }
+    return null;
+  }
+
+  // Numeric short without year: DD/MM or MM/DD
+  const numericShort = s.match(/^(\d{1,2})[\/\-\.](\d{1,2})$/);
+  if (numericShort) {
+    const p1 = Number(numericShort[1]);
+    const p2 = Number(numericShort[2]);
+    let day = dateOrder === 'MDY' ? p2 : p1;
+    let month = dateOrder === 'MDY' ? p1 : p2;
+    if (month > 12 && day >= 1 && day <= 12) {
+      const tmp = month;
+      month = day;
+      day = tmp;
+    }
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      const y = resolveYearForMonth(month, fallbackYear, fallbackMonth);
+      if (isValidCalendarDate(y, month, day)) {
+        return { iso: formatIsoYmd(y, month, day), usedChars: raw.length };
+      }
+    }
+  }
+
+  return null;
+}
+
+export function parseFlexibleDate(
+  raw: string,
+  fallbackYear: number,
+  fallbackMonth: number,
+  dateOrder: DateOrder = 'DMY'
+): string | null {
+  const res = parseFlexibleDateWithMeta(raw, fallbackYear, fallbackMonth, dateOrder);
+  return res ? res.iso : null;
+}
+
+export function detectDateOrder(
+  samples: string[],
+  contextText = '',
+  referenceMonth?: number,
+  preferredLang: Language = 'en'
+): DateOrder {
+  let dmyVotes = 0;
+  let mdyVotes = 0;
+  const pairSamples: Array<[number, number]> = [];
+  const pairRe = /(?:^|[\s(,;|])(\d{1,2})[\/\-\.](\d{1,2})(?:[\/\-\.](?:19\d{2}|20[0-3]\d|\d{2}))?(?=$|[\s),;|:\-])/g;
+
+  for (const line of samples) {
+    pairRe.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = pairRe.exec(line)) !== null) {
+      const p1 = Number(m[1]);
+      const p2 = Number(m[2]);
+      if (p1 === 24 && p2 === 7) continue;
+      if (p1 === 7 && p2 === 24) continue;
+      const before = line.slice(Math.max(0, m.index - 20), m.index + (m[0].length - `${m[1]}/${m[2]}`.length));
+      if (INSTALLMENT_PREFIX_RE.test(before)) continue;
+      if (p1 > 31 || p2 > 31 || p1 < 1 || p2 < 1) continue;
+
+      if (p1 > 12 && p2 <= 12) dmyVotes++;
+      else if (p2 > 12 && p1 <= 12) mdyVotes++;
+      else if (p1 <= 12 && p2 <= 12) pairSamples.push([p1, p2]);
+    }
+  }
+
+  if (dmyVotes > mdyVotes) return 'DMY';
+  if (mdyVotes > dmyVotes) return 'MDY';
+
+  // Tie-breaker: compare how consistently p1 vs p2 matches the statement's month (or previous month)
+  if (referenceMonth && referenceMonth >= 1 && referenceMonth <= 12 && pairSamples.length >= 2) {
+    const prevMonth = referenceMonth === 1 ? 12 : referenceMonth - 1;
+    let p1MonthHits = 0;
+    let p2MonthHits = 0;
+    const p1Unique = new Set<number>();
+    const p2Unique = new Set<number>();
+    for (const [p1, p2] of pairSamples) {
+      if (p1 === referenceMonth || p1 === prevMonth) p1MonthHits++;
+      if (p2 === referenceMonth || p2 === prevMonth) p2MonthHits++;
+      p1Unique.add(p1);
+      p2Unique.add(p2);
+    }
+    if (p2MonthHits > p1MonthHits && p2Unique.size <= p1Unique.size + 1) return 'DMY';
+    if (p1MonthHits > p2MonthHits && p1Unique.size <= p2Unique.size + 1) return 'MDY';
+    if (p2Unique.size <= 2 && p1Unique.size >= 4) return 'DMY';
+    if (p1Unique.size <= 2 && p2Unique.size >= 4) return 'MDY';
+  }
+
+  const lowerCtx = contextText.toLowerCase();
+  const hasDmyHints =
+    /\b(?:qik|popular|bhd|banreservas|scotiabank|santa cruz|apap|promerica|lafise|vimenca|bdi|caribe|ademi|bbva|santander|fecha|estado\s+de\s+cuenta|corte|saldo|d[eé]bito|cr[eé]dito|rd\$|dop)\b/i.test(
+      lowerCtx
+    );
+  const hasMdyHints =
+    /\b(?:chase|amex|american express|citi|bank of america|capital one|wells fargo|discover|barclays)\b/i.test(
+      lowerCtx
+    ) ||
+    (!hasDmyHints &&
+      /\b(?:statement\s+period|closing\s+date|opening\s+date|billing\s+cycle|new\s+balance|previous\s+balance)\b/i.test(
+        lowerCtx
+      ));
+
+  if (hasMdyHints && !hasDmyHints) return 'MDY';
+  if (hasDmyHints) return 'DMY';
+  return preferredLang === 'es' ? 'DMY' : 'DMY';
+}
+
 function inferStatementYearAndMonth(
   fileName: string,
   lines: string[],
   lang: Language = 'en'
-): { year: number; month: number; period: string; accountName: string } {
-  const combined = `${fileName}\n${lines.slice(0, 40).join('\n')}`;
-  const currentYear = new Date().getFullYear();
+): { year: number; month: number; dateOrder: DateOrder; period: string; accountName: string } {
+  const headerLines = lines.slice(0, 60);
+  const headerText = headerLines.join('\n');
+  const fullSampleText = `${fileName}\n${lines.slice(0, 120).join('\n')}`;
+  const now = new Date();
+  let year = now.getFullYear();
+  let month = now.getMonth() + 1;
 
-  let year = currentYear;
-  const yearMatch = combined.match(/\b(20[1-3]\d)\b/);
-  if (yearMatch) {
-    year = Number(yearMatch[1]);
+  // Initial pass for date order using all lines (excluding filename)
+  const initialDateOrder = detectDateOrder(lines, headerText, undefined, lang);
+
+  // Priority 1: Explicit cutoff / closing / statement period END date in header lines
+  const priorityLabelPatterns = [
+    /(?:fecha\s+(?:de\s+)?corte|corte\s+al|al\s+corte|fecha\s+(?:del\s+)?estado|fecha\s+de\s+emisi[oó]n|closing\s+date|statement\s+date|period\s+end(?:ing)?|ending\s+date)[^\n]{0,60}/gi,
+    /(?:per[ií]odo|periodo|statement\s+period|billing\s+cycle|desde\b|from\b)[^\n]{0,80}/gi
+  ];
+
+  let foundPriorityDate = false;
+  for (const labelRe of priorityLabelPatterns) {
+    let lm: RegExpExecArray | null;
+    while ((lm = labelRe.exec(headerText)) !== null) {
+      const snippet = lm[0];
+      // Extract all full dates in the snippet; for ranges ("01/11/2026 - 30/11/2026"), pick the LAST (end/closing) date.
+      HEADER_FULL_DATE_RE.lastIndex = 0;
+      const matches: string[] = [];
+      let dm: RegExpExecArray | null;
+      while ((dm = HEADER_FULL_DATE_RE.exec(snippet)) !== null) {
+        matches.push(dm[1]);
+      }
+      if (matches.length > 0) {
+        const parsed = parseFlexibleDate(matches[matches.length - 1], year, month, initialDateOrder);
+        if (parsed) {
+          const [py, pm] = parsed.split('-').map(Number);
+          if (py >= 2010 && py <= now.getFullYear() + 1 && pm >= 1 && pm <= 12) {
+            year = py;
+            month = pm;
+            foundPriorityDate = true;
+            break;
+          }
+        }
+      }
+      // Also handle "November 2026" / "Nov 2026" / "Noviembre 2026" / "11/2026" right after a period label
+      const monthYearRe = new RegExp(`\\b(${MONTH_TEXT_PATTERN})\\.?(?:\\s+del?\\s+|[\\s\\-/\\.]+)(20[1-3]\\d)\\b`, 'gi');
+      const myMatches: Array<{ m: number; y: number }> = [];
+      let mym: RegExpExecArray | null;
+      while ((mym = monthYearRe.exec(snippet)) !== null) {
+        const mm = MONTH_MAP[mym[1].toLowerCase()];
+        const yy = Number(mym[2]);
+        if (mm && yy >= 2010 && yy <= now.getFullYear() + 1) {
+          myMatches.push({ m: mm, y: yy });
+        }
+      }
+      if (myMatches.length > 0) {
+        const chosen = myMatches[myMatches.length - 1];
+        year = chosen.y;
+        month = chosen.m;
+        foundPriorityDate = true;
+        break;
+      }
+    }
+    if (foundPriorityDate) break;
   }
 
-  let month = new Date().getMonth() + 1;
-  const monthTextMatch = combined.match(
-    new RegExp(`\\b(\\d{1,2})\\s*(?:de\\s+|[-/.\\s])*\\s*(${MONTH_TEXT_PATTERN})\\b`, 'i')
-  );
-  if (monthTextMatch) {
-    const key = monthTextMatch[2].toLowerCase();
-    if (MONTH_MAP[key]) month = MONTH_MAP[key];
-  } else {
-    const slashPeriod = combined.match(/\b(\d{1,2})[\/\-](20[1-3]\d)\b/);
-    if (slashPeriod) {
-      const m = Number(slashPeriod[1]);
-      if (m >= 1 && m <= 12) month = m;
+  // Priority 2: Look for non-excluded full dates in header (skip opening/birth/due dates)
+  if (!foundPriorityDate) {
+    const filteredHeader = headerLines
+      .filter(l => !/(?:apertura|opening|nacimiento|birth|l[ií]mite\s+de\s+pago|due\s+date|vencimiento)/i.test(l))
+      .join('\n');
+
+    HEADER_FULL_DATE_RE.lastIndex = 0;
+    const headerFullDates: Array<{ y: number; m: number }> = [];
+    let dm: RegExpExecArray | null;
+    while ((dm = HEADER_FULL_DATE_RE.exec(filteredHeader)) !== null) {
+      const parsed = parseFlexibleDate(dm[1], year, month, initialDateOrder);
+      if (parsed) {
+        const [py, pm] = parsed.split('-').map(Number);
+        if (py >= 2015 && py <= now.getFullYear() + 1 && pm >= 1 && pm <= 12) {
+          headerFullDates.push({ y: py, m: pm });
+        }
+      }
+    }
+
+    if (headerFullDates.length > 0) {
+      // Choose the latest reasonable date (closing date of the statement period)
+      headerFullDates.sort((a, b) => a.y * 12 + a.m - (b.y * 12 + b.m));
+      const latest = headerFullDates[headerFullDates.length - 1];
+      year = latest.y;
+      month = latest.m;
+      foundPriorityDate = true;
     }
   }
+
+  // Priority 3: Month + Year text pattern anywhere in header or filename (e.g. "Nov 2026", "Noviembre 2026", "2026-11", "11/2026")
+  if (!foundPriorityDate) {
+    const textSources = [headerText, fileName];
+    for (const src of textSources) {
+      const monthYearText = src.match(
+        new RegExp(`\\b(${MONTH_TEXT_PATTERN})\\.?(?:\\s+del?\\s+|[\\s\\-/\\._]+)(20[1-3]\\d)\\b`, 'i')
+      );
+      if (monthYearText && MONTH_MAP[monthYearText[1].toLowerCase()]) {
+        month = MONTH_MAP[monthYearText[1].toLowerCase()];
+        year = Number(monthYearText[2]);
+        foundPriorityDate = true;
+        break;
+      }
+      const isoMonthYear = src.match(/\b(20[1-3]\d)[\/\-_](0[1-9]|1[0-2])\b/);
+      if (isoMonthYear) {
+        year = Number(isoMonthYear[1]);
+        month = Number(isoMonthYear[2]);
+        foundPriorityDate = true;
+        break;
+      }
+      const slashMonthYear = src.match(/\b(0?[1-9]|1[0-2])[\/\-_](20[1-3]\d)\b/);
+      if (slashMonthYear) {
+        month = Number(slashMonthYear[1]);
+        year = Number(slashMonthYear[2]);
+        foundPriorityDate = true;
+        break;
+      }
+      const yearOnly = src.match(/\b(20[1-3]\d)\b/);
+      if (yearOnly) {
+        year = Number(yearOnly[1]);
+      }
+    }
+  }
+
+  // Final date order detection informed by the resolved statement month
+  const dateOrder = detectDateOrder(lines, fullSampleText, month, lang);
 
   let accountName = fileName.replace(/\.[^/.]+$/, '').trim();
   const knownBanks = ['QIK', 'Popular', 'Banco Popular', 'BHD', 'Banreservas', 'Scotiabank', 'Santa Cruz', 'APAP', 'Chase', 'Amex', 'Citi', 'Bank of America', 'Capital One'];
   for (const bank of knownBanks) {
-    if (combined.toLowerCase().includes(bank.toLowerCase())) {
+    if (fullSampleText.toLowerCase().includes(bank.toLowerCase())) {
       accountName = bank;
       break;
     }
@@ -120,93 +491,102 @@ function inferStatementYearAndMonth(
   return {
     year,
     month,
+    dateOrder,
     period: `${monthName} ${year}`,
     accountName
   };
 }
 
-function parseFlexibleDate(raw: string, fallbackYear: number, fallbackMonth: number): string | null {
-  const s = raw.trim().replace(/\.$/, '');
+export function stripDatesFromTitle(
+  rawTitle: string,
+  options?: { rowDate?: string; fallbackYear?: number; fallbackMonth?: number; dateOrder?: DateOrder }
+): string {
+  let result = (rawTitle || '').trim();
+  if (!result) return '';
 
-  // YYYY-MM-DD or YYYY/MM/DD or YYYY.MM.DD
-  const iso = s.match(/^(\d{4})[\/\-\.](\d{1,2})[\/\-\.](\d{1,2})$/);
-  if (iso) {
-    const y = Number(iso[1]);
-    const m = Number(iso[2]);
-    const d = Number(iso[3]);
-    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
-      return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-    }
+  const rowMonthDay = (() => {
+    const rd = (options?.rowDate || '').slice(0, 10);
+    const m = rd.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    return m ? { y: Number(m[1]), m: Number(m[2]), d: Number(m[3]) } : null;
+  })();
+
+  // Strip orphaned leading date labels (e.g. "Fecha: 05/11/2026 UBER")
+  result = result.replace(/^(?:fecha(?:\s+(?:valor|entrada|posteo|transac(?:ci[oó]n)?|compra))?|date|trans\s+date|post\s+date|f\.\s*(?:valor|trans|compra)?)[\s:.\-–|•]*/i, '');
+
+  // Pass A: Remove full dates (ISO, numeric w/ year, text-month w/ optional year, compact DDMmm / MMMDd)
+  const fullOrTextDateRe = new RegExp(
+    `(?:^|[\\s(\\[,;:|\\-–•])((?:\\d{4}[\\/\\-\\.]\\d{1,2}[\\/\\-\\.]\\d{1,2})|(?:\\d{1,2}${MONTH_TEXT_PATTERN}(?:(?:19\\d{2}|20[0-3]\\d)|\\d{2})?(?![a-zA-Z0-9]))|(?:\\d{1,2}(?:\\s+del?\\s+|[\\s\\-\\/\\.])${MONTH_TEXT_PATTERN}\\.?(?:(?:\\s+del?\\s+|[\\-\\/\\.])(?:(?:19\\d{2}|20[0-3]\\d)|\\d{2}(?![\\d\\/\\-\\.,:]))|\\s+(?:19\\d{2}|20[0-3]\\d)(?![.,]\\d)|\\s+\\d{2}(?![\\d\\/\\-\\.,:]|\\s+(?:del?\\s+)?${MONTH_TEXT_PATTERN}\\b))?)|(?:${MONTH_TEXT_PATTERN}\\d{1,2}(?:(?:19\\d{2}|20[0-3]\\d)|\\d{2})?(?![a-zA-Z0-9]))|(?:${MONTH_TEXT_PATTERN}\\.?(?:\\s+|[\\-\\/\\.])\\d{1,2}(?:(?:\\s*,\\s*|[\\-\\/\\.])(?:(?:19\\d{2}|20[0-3]\\d)|\\d{2}(?![\\d\\/\\-\\.,:]))|\\s+(?:19\\d{2}|20[0-3]\\d)(?![.,]\\d))?)|(?:\\d{1,2}[\\/\\-\\.]\\d{1,2}[\\/\\-\\.](?:19\\d{2}|20[0-3]\\d|\\d{2})(?![\\d\\/\\-\\.])))` +
+      `(?=$|[\\s)\\],;:|\\-–•])`,
+    'gi'
+  );
+
+  // Run multiple passes because stripping one date may expose an adjacent date at start/delimiter
+  for (let pass = 0; pass < 3; pass++) {
+    const next = result.replace(fullOrTextDateRe, (match, token: string, offset: number) => {
+      const parsed = parseFlexibleDateWithMeta(
+        token,
+        options?.fallbackYear || new Date().getFullYear(),
+        options?.fallbackMonth || new Date().getMonth() + 1,
+        options?.dateOrder || 'DMY'
+      );
+      if (!parsed) return match;
+      // Only keep the delimiter before token if it wasn't at the start
+      const prefixChar = match.slice(0, match.length - token.length);
+      if (offset === 0) return ' ';
+      return prefixChar === '(' || prefixChar === '[' ? prefixChar : ' ';
+    });
+    if (next === result) break;
+    result = next;
   }
 
-  // DD MMM YYYY, DD-MMM-YYYY, DD de MMM YYYY, DD MMM, DD/MMM, or compact DDMmm like 08OCT / 03NOV
-  const dmyText = s.match(/^(\d{1,2})(?:\s+de\s+|[\s\-\/\.]*)([a-záéíóúñ]{3,12})\.?(?:(?:\s+de\s+|[\s\-\/\.,]*)(\d{2,4}))?$/i);
-  if (dmyText) {
-    const d = Number(dmyText[1]);
-    const mKey = dmyText[2].toLowerCase().replace('.', '');
-    const m = MONTH_MAP[mKey];
-    if (m && d >= 1 && d <= 31) {
-      let y = dmyText[3] ? Number(dmyText[3]) : fallbackYear;
-      if (y < 100) y += 2000;
-      if (!dmyText[3] && fallbackMonth <= 2 && m >= 11) {
-        y = fallbackYear - 1;
+  // Pass B: Remove short numeric dates (DD/MM, MM/DD, DD-MM, DD.MM) except 24/7, 7/24, and installment ratios ("CUOTA 03/12")
+  const shortNumDateRe = /(^|[\s(\[,;:|–•\-])(\d{1,2}[\/\-\.]\d{1,2})(?=$|[\s)\],;:|–•\-])/g;
+  for (let pass = 0; pass < 3; pass++) {
+    const next = result.replace(shortNumDateRe, (match, prefix: string, token: string, offset: number) => {
+      const norm = token.replace(/[\-\.]/g, '/');
+      if (NON_DATE_RATIO_RE.test(norm)) return match;
+      const before = result.slice(Math.max(0, offset - 20), offset + prefix.length);
+      if (INSTALLMENT_PREFIX_RE.test(before)) return match;
+
+      const [aStr, bStr] = norm.split('/');
+      const a = Number(aStr);
+      const b = Number(bStr);
+      if (a < 1 || b < 1 || a > 31 || b > 31 || (a > 12 && b > 12)) return match;
+
+      const endPos = offset + match.length;
+      const atStart = offset === 0 || /^[\s(\[\-–|•:,\/]*$/.test(result.slice(0, offset + prefix.length));
+      const atEnd = endPos >= result.length || /^[\s)\]\-–|•:,\/]*$/.test(result.slice(endPos));
+      const inParens = prefix === '(' || prefix === '[';
+      const matchesRowDate = Boolean(
+        rowMonthDay &&
+          ((a === rowMonthDay.d && b === rowMonthDay.m) ||
+            (b === rowMonthDay.d && a === rowMonthDay.m) ||
+            ((b === rowMonthDay.m || (rowMonthDay.m === 1 ? b === 12 : b === rowMonthDay.m - 1)) && a <= 31 && aStr.length === 2 && bStr.length === 2) ||
+            ((a === rowMonthDay.m || (rowMonthDay.m === 1 ? a === 12 : a === rowMonthDay.m - 1)) && b <= 31 && aStr.length === 2 && bStr.length === 2))
+      );
+      if (atStart || atEnd || inParens || matchesRowDate) {
+        return inParens ? prefix : ' ';
       }
-      return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-    }
+      return match;
+    });
+    if (next === result) break;
+    result = next;
   }
 
-  // MMM DD, YYYY or MMM DD or compact OCT08
-  const mdyText = s.match(/^([a-záéíóúñ]{3,12})\.?[\s\-\/\.]*(\d{1,2})(?:[\s,]+(\d{2,4}))?$/i);
-  if (mdyText) {
-    const mKey = mdyText[1].toLowerCase().replace('.', '');
-    const m = MONTH_MAP[mKey];
-    const d = Number(mdyText[2]);
-    if (m && d >= 1 && d <= 31) {
-      let y = mdyText[3] ? Number(mdyText[3]) : fallbackYear;
-      if (y < 100) y += 2000;
-      return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-    }
-  }
+  // Strip leading/trailing separators and timestamps left behind (e.g. "- 14:32:05", "02:15 PM")
+  result = result
+    .replace(/\(\s*\)|\[\s*\]/g, ' ')
+    .replace(/^[\s\-–|•:/,]+/, '')
+    .replace(/[\s\-–|•:/,]+$/, '')
+    .replace(/^\s*\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:AM|PM))?\b\s*/i, '')
+    .replace(/\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:AM|PM))?\s*$/i, '')
+    .replace(/^(?:fecha(?:\s+(?:valor|entrada|posteo|transac(?:ci[oó]n)?|compra))?|date|trans\s+date|post\s+date)[\s:.\-–|•]*/i, '')
+    .replace(/^[\s\-–|•:/,]+/, '')
+    .replace(/[\s\-–|•:/,]+$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 
-  // DD/MM/YYYY or DD-MM-YYYY or DD.MM.YYYY or MM/DD/YYYY
-  const numericFull = s.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})$/);
-  if (numericFull) {
-    const p1 = Number(numericFull[1]);
-    const p2 = Number(numericFull[2]);
-    let y = Number(numericFull[3]);
-    if (y < 100) y += 2000;
-    let day = p1;
-    let month = p2;
-    if (p2 > 12 && p1 <= 12) {
-      month = p1;
-      day = p2;
-    }
-    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-      return `${y}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-    }
-  }
-
-  // DD/MM or DD-MM or DD.MM (without year)
-  const numericShort = s.match(/^(\d{1,2})[\/\-\.](\d{1,2})$/);
-  if (numericShort) {
-    const p1 = Number(numericShort[1]);
-    const p2 = Number(numericShort[2]);
-    let day = p1;
-    let month = p2;
-    if (p2 > 12 && p1 <= 12) {
-      month = p1;
-      day = p2;
-    }
-    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-      let y = fallbackYear;
-      if (fallbackMonth <= 2 && month >= 11) {
-        y = fallbackYear - 1;
-      }
-      return `${y}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-    }
-  }
-
-  return null;
+  return result;
 }
 
 function parseFormattedAmount(raw: string): number {
@@ -386,6 +766,13 @@ function normalizePdfRowText(text: string): string {
     .replace(/(\d)\s*,\s*(\d{3})\b/g, '$1,$2')
     .replace(/(\d)\s+([.,]\d{2})(?=\s|$|[^\d])/g, '$1$2')
     .replace(/(^|\s)-\s+(\d)/g, '$1-$2')
+    // Rejoin dates split across PDF text chunks (e.g. "05 / 11 / 2026" -> "05/11/2026", "15 - NOV - 26" -> "15-NOV-26")
+    .replace(/\b(\d{4})\s*([\/\-\.])\s*(\d{1,2})\s*\2\s*(\d{1,2})\b/g, '$1$2$3$2$4')
+    .replace(/\b(\d{1,2})\s*([\/\-\.])\s*(\d{1,2})\s*\2\s*(\d{2,4})\b/g, '$1$2$3$2$4')
+    .replace(
+      new RegExp(`\\b(\\d{1,2})\\s*([\\/\\-\\.])\\s*(${MONTH_TEXT_PATTERN})\\.?(?:\\s*\\2\\s*(\\d{2,4}))?\\b`, 'gi'),
+      (_m, d, sep, mon, y) => (y ? `${d}${sep}${mon}${sep}${y}` : `${d}${sep}${mon}`)
+    )
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -405,9 +792,19 @@ function detectColumnLayout(rows: PdfRowMeta[]): ColumnLayoutHints {
   let balanceX: number | null = null;
   let hasRunningBalanceTable = false;
   let openingBalance: number | null = null;
+  let preferSecondDate = false;
 
   for (const row of rows) {
     const upper = row.text.toUpperCase();
+
+    // Detect when a table lists Posting/Entry date BEFORE actual Transaction/Purchase date
+    const entryMatch = upper.match(/\b(?:ENTRADA|POST(?:ED|ING)?|REGISTRO|FECHA\s+VALOR|PROCESS(?:ED)?)\b/);
+    const transMatch = upper.match(/\b(?:TRANSAC(?:CI[OÓ]N|\.)?|COMPRA|CONSUMO|TRANSACTION)\b/);
+    if (entryMatch && transMatch && entryMatch.index !== undefined && transMatch.index !== undefined) {
+      if (entryMatch.index < transMatch.index) {
+        preferSecondDate = true;
+      }
+    }
 
     if (
       openingBalance === null &&
@@ -443,7 +840,8 @@ function detectColumnLayout(rows: PdfRowMeta[]): ColumnLayoutHints {
     creditX,
     balanceX,
     hasRunningBalanceTable,
-    openingBalance
+    openingBalance,
+    preferSecondDate
   };
 }
 
@@ -474,11 +872,8 @@ export async function parsePdfStatementLocally(
   const meta = inferStatementYearAndMonth(file.name, lines, lang);
   const layout = detectColumnLayout(rows);
 
-  const coreDateGroup =
-    `(?:\\d{4}[\\/\\-\\.]\\d{1,2}[\\/\\-\\.]\\d{1,2})|(?:\\d{1,2}(?:\\s+de\\s+|[\\s\\-\\/\\.]*)${MONTH_TEXT_PATTERN}\\.?(?:(?:\\s+de\\s+|[\\s\\-\\/\\.,]*)\\d{2,4})?)|(?:${MONTH_TEXT_PATTERN}\\.?[\\s\\-\\/\\.]*\\d{1,2}(?:[\\s,]+\\d{2,4})?)|(?:\\d{1,2}[\\/\\-\\.]\\d{1,2}(?:[\\/\\-\\.]\\d{2,4})?)`;
-
-  const dateTokenRegex = new RegExp(`^(${coreDateGroup})(?=\\s|$|[,;|])`, 'i');
-  const anywhereDateRegex = new RegExp(`(?:^|\\s)(${coreDateGroup})(?=\\s|$|[,;|])`, 'gi');
+  const dateTokenRegex = new RegExp(`^(${CORE_DATE_GROUP})(?=\\s|$|[,;:|\\-–•)])`, 'i');
+  const anywhereDateRegex = new RegExp(`(?:^|[\\s(\\[,;:|\\-–•])(${CORE_DATE_GROUP})(?=$|[\\s)\\],;:|\\-–•])`, 'gi');
 
   const amountTokenRegex =
     /[+\-\(]?(?:(?:RD\$|US\$|DOP|USD|EUR|\$|€|£)\s*)?[+\-\(]?\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{2})\)?-?(?:\s*(?:CR|DB|DR))?/gi;
@@ -486,19 +881,39 @@ export async function parsePdfStatementLocally(
   const decimalAmountPattern =
     /([+\-\(]?\s*(?:RD\$|US\$|DOP|USD|EUR|\$|€|£)\s*)?([+\-\(]?\d{1,3}(?:,\d{3})*\.\d{2}|[+\-\(]?\d{1,3}(?:\.\d{3})*,\d{2}|[+\-\(]?\d+[.,]\d{2})\)?(\s*-)?(?:\s*(CR|DB|DR))?/gi;
 
-  const matchDateAtStart = (text: string): { match: RegExpMatchArray; afterSource: string } | null => {
-    const cleaned = stripLeadingRefTokens(text);
-    const direct = cleaned.match(dateTokenRegex);
-    if (direct) return { match: direct, afterSource: cleaned };
-    // Allow 1-2 short reference/card tokens before date (e.g. "4521 15/11/2026 ..." or "REF 991 15 NOV ...")
-    const oneTok = cleaned.match(/^[A-Z0-9\-#*]{1,18}\s+(.+)$/i);
-    if (oneTok) {
-      const m1 = oneTok[1].match(dateTokenRegex);
-      if (m1) return { match: m1, afterSource: oneTok[1] };
-      const twoTok = oneTok[1].match(/^[A-Z0-9\-#*]{1,18}\s+(.+)$/i);
-      if (twoTok) {
-        const m2 = twoTok[1].match(dateTokenRegex);
-        if (m2) return { match: m2, afterSource: twoTok[1] };
+  const isLikelyPrefixToken = (tok: string): boolean => {
+    const clean = tok.replace(/[^a-zA-Z0-9]/g, '');
+    if (!clean) return true;
+    if (/\d/.test(clean)) return true;
+    return /^(?:REF|TX|TXN|DOC|AUT|AUTH|ID|NO|NRO|COM|FECHA|DATE|OP|OPER|TARJ|CARD|SEC|POS|ACH|LBTR)$/i.test(clean);
+  };
+
+  const matchDateAtStart = (text: string): { rawDate: string; parsedIso: string; afterSource: string } | null => {
+    const tryDirect = (src: string) => {
+      const m = src.match(dateTokenRegex);
+      if (!m) return null;
+      const parsed = parseFlexibleDateWithMeta(m[1], meta.year, meta.month, meta.dateOrder);
+      if (!parsed) return null;
+      return {
+        rawDate: m[1].slice(0, parsed.usedChars),
+        parsedIso: parsed.iso,
+        afterSource: src.slice(parsed.usedChars)
+      };
+    };
+
+    const cleaned = stripLeadingRefTokens(text).replace(/^[\s\-–|•:,]+/, '');
+    const direct = tryDirect(cleaned);
+    if (direct) return direct;
+
+    // Allow 1-2 short reference/card tokens (never merchant names!) before date (e.g. "4521 15/11/2026 ..." or "REF 991 15 NOV ...")
+    const oneTok = cleaned.match(/^([A-Z0-9\-#*]{1,18})\s+(.+)$/i);
+    if (oneTok && isLikelyPrefixToken(oneTok[1])) {
+      const m1 = tryDirect(oneTok[2].replace(/^[\s\-–|•:,]+/, ''));
+      if (m1) return m1;
+      const twoTok = oneTok[2].match(/^([A-Z0-9\-#*]{1,18})\s+(.+)$/i);
+      if (twoTok && isLikelyPrefixToken(twoTok[1])) {
+        const m2 = tryDirect(twoTok[2].replace(/^[\s\-–|•:,]+/, ''));
+        if (m2) return m2;
       }
     }
     return null;
@@ -554,22 +969,31 @@ export async function parsePdfStatementLocally(
 
     const dateFound = matchDateAtStart(rawLine);
     if (!dateFound) continue;
-    const dateMatch = dateFound.match;
-    const workingAfterDate = dateFound.afterSource;
+    let parsedDate = dateFound.parsedIso;
 
-    const parsedDate = parseFlexibleDate(dateMatch[1], meta.year, meta.month);
-    if (!parsedDate) continue;
+    let remainder = stripLeadingRefTokens(dateFound.afterSource)
+      .replace(/^[\s\-–|•:,/]+/, '')
+      .replace(/^\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:AM|PM))?\b\s*/i, '');
 
-    let remainder = stripLeadingRefTokens(workingAfterDate.slice(dateMatch[0].length));
-
-    // Strip optional timestamp right after date (e.g., 14:32:05 or 02:15 PM)
-    remainder = remainder.replace(/^\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:AM|PM))?\b\s*/i, '');
-
-    // Strip optional second date (e.g., ENTRADA + TRANSAC. on Popular bank statements, or posting date on CC)
-    const secondDateMatch = remainder.match(dateTokenRegex);
-    if (secondDateMatch && parseFlexibleDate(secondDateMatch[1], meta.year, meta.month)) {
-      remainder = stripLeadingRefTokens(remainder.slice(secondDateMatch[0].length));
-      remainder = remainder.replace(/^\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:AM|PM))?\b\s*/i, '');
+    // Strip optional second/third dates right after the first (e.g., ENTRADA + TRANSAC. on Popular/BHD statements, or posting date on CC)
+    let consumedExtraDates = 0;
+    while (consumedExtraDates < 2) {
+      const cleanedRem = stripLeadingRefTokens(remainder).replace(/^[\s\-–|•:,/]+/, '');
+      const extraMatch = cleanedRem.match(dateTokenRegex);
+      if (!extraMatch) break;
+      const extraParsed = parseFlexibleDateWithMeta(extraMatch[1], meta.year, meta.month, meta.dateOrder);
+      if (!extraParsed) break;
+      if (consumedExtraDates === 0 && layout.preferSecondDate) {
+        const t1 = Date.parse(parsedDate);
+        const t2 = Date.parse(extraParsed.iso);
+        if (!isNaN(t1) && !isNaN(t2) && Math.abs(t1 - t2) / (1000 * 60 * 60 * 24) <= 10) {
+          parsedDate = extraParsed.iso;
+        }
+      }
+      remainder = stripLeadingRefTokens(cleanedRem.slice(extraParsed.usedChars))
+        .replace(/^[\s\-–|•:,/]+/, '')
+        .replace(/^\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:AM|PM))?\b\s*/i, '');
+      consumedExtraDates++;
     }
 
     // Find all formatted monetary amounts with 2 decimals in remainder
@@ -671,12 +1095,15 @@ export async function parsePdfStatementLocally(
 
     let titlePart = sliceTitleAtIndex > 2 ? remainder.slice(0, sliceTitleAtIndex) : remainder.replace(amountTokenRegex, ' ');
     titlePart = stripLeadingRefTokens(titlePart)
-      .replace(/\b(?:RD\$|US\$|DOP|USD)\s*\.00\b/gi, '')
-      .replace(/\b(?:RD\$|US\$|DOP|USD)\b/gi, '')
-      .replace(/\s+\.00\b/g, '')
-      .replace(/^\s*[-–|•]+\s*/, '')
-      .replace(/\s+/g, ' ')
-      .trim();
+      .replace(/\b(?:RD\$|US\$|DOP|USD|EUR)\s*\.00\b/gi, '')
+      .replace(/\b(?:RD\$|US\$|DOP|USD|EUR)\b/gi, '')
+      .replace(/\s+\.00\b/g, '');
+    titlePart = stripDatesFromTitle(titlePart, {
+      rowDate: parsedDate,
+      fallbackYear: meta.year,
+      fallbackMonth: meta.month,
+      dateOrder: meta.dateOrder
+    });
 
     if (!titlePart || titlePart.length < 2) continue;
     if (SKIP_SUMMARY_PATTERNS.some(p => p.test(titlePart))) continue;
@@ -816,21 +1243,35 @@ export async function parsePdfStatementLocally(
       const dateHits: Array<{ raw: string; parsed: string; index: number; length: number }> = [];
       let dm: RegExpExecArray | null;
       while ((dm = anywhereDateRegex.exec(rawLine)) !== null) {
-        const pd = parseFlexibleDate(dm[1], meta.year, meta.month);
+        const hitStart = dm.index + (dm[0].length - dm[1].length);
+        const before = rawLine.slice(Math.max(0, hitStart - 20), hitStart);
+        if (NON_DATE_RATIO_RE.test(dm[1].replace(/[\-\.]/g, '/')) || INSTALLMENT_PREFIX_RE.test(before)) {
+          continue;
+        }
+        const pd = parseFlexibleDateWithMeta(dm[1], meta.year, meta.month, meta.dateOrder);
         if (pd) {
           dateHits.push({
-            raw: dm[1],
-            parsed: pd,
-            index: dm.index + (dm[0].length - dm[1].length),
-            length: dm[1].length
+            raw: dm[1].slice(0, pd.usedChars),
+            parsed: pd.iso,
+            index: hitStart,
+            length: pd.usedChars
           });
         }
       }
 
       if (dateHits.length > 0) {
-        parsedDate = dateHits[0].parsed;
+        if (layout.preferSecondDate && dateHits.length >= 2) {
+          const t1 = Date.parse(dateHits[0].parsed);
+          const t2 = Date.parse(dateHits[1].parsed);
+          parsedDate =
+            !isNaN(t1) && !isNaN(t2) && Math.abs(t1 - t2) / (1000 * 60 * 60 * 24) <= 10
+              ? dateHits[1].parsed
+              : dateHits[0].parsed;
+        } else {
+          parsedDate = dateHits[0].parsed;
+        }
         let stripped = rawLine;
-        for (const hit of dateHits.slice(0, 2).reverse()) {
+        for (const hit of [...dateHits].reverse()) {
           stripped = `${stripped.slice(0, hit.index)} ${stripped.slice(hit.index + hit.length)}`;
         }
         lineWithoutDate = stripped.replace(/\s+/g, ' ').trim();
@@ -907,11 +1348,13 @@ export async function parsePdfStatementLocally(
         .replace(/^\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:AM|PM))?\b\s*/i, '')
         .replace(/\b(?:RD\$|US\$|DOP|USD|EUR)\s*\.00\b/gi, '')
         .replace(/\b(?:RD\$|US\$|DOP|USD|EUR)\b/gi, '')
-        .replace(/\s+\.00\b/g, '')
-        .replace(/^\s*[-–|•:]+\s*/, '')
-        .replace(/\s*[-–|•:]+\s*$/, '')
-        .replace(/\s+/g, ' ')
-        .trim();
+        .replace(/\s+\.00\b/g, '');
+      titlePart = stripDatesFromTitle(titlePart, {
+        rowDate: effectiveDate,
+        fallbackYear: meta.year,
+        fallbackMonth: meta.month,
+        dateOrder: meta.dateOrder
+      });
 
       if (!titlePart || titlePart.length < 2) continue;
       if (SKIP_SUMMARY_PATTERNS.some(p => p.test(titlePart))) continue;
