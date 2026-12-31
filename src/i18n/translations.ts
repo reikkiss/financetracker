@@ -1232,7 +1232,9 @@ export const translations = {
     stmt_currency_mismatch_banner: 'Detected foreign currency amounts ({{currencies}}) while your account is in {{base}}. Review or convert them before importing.',
     stmt_currency_convert_btn: 'Convert {{count}} to {{base}} (1 USD = {{rate}} DOP)',
     stmt_currency_badge_tip: 'Original statement currency: {{currency}}',
-    stmt_currency_converted_note: 'Converted from {{currency}} {{amount}} @ {{rate}}'
+    stmt_currency_converted_note: 'Converted from {{currency}} {{amount}} @ {{rate}}',
+    stmt_err_pdf_unrecognized: 'Read {{count}} text lines from this PDF, but could not match transaction rows automatically. Check the preview below or upload CSV/TXT.',
+    stmt_err_pdf_preview_label: 'View extracted text sample'
   },
 
   es: {
@@ -2381,7 +2383,9 @@ export const translations = {
     stmt_currency_mismatch_banner: 'Se detectaron montos en otra moneda ({{currencies}}) mientras tu cuenta está en {{base}}. Revísalos o conviértelos antes de importar.',
     stmt_currency_convert_btn: 'Convertir {{count}} a {{base}} (1 USD = {{rate}} DOP)',
     stmt_currency_badge_tip: 'Moneda original del estado: {{currency}}',
-    stmt_currency_converted_note: 'Convertido de {{currency}} {{amount}} @ {{rate}}'
+    stmt_currency_converted_note: 'Convertido de {{currency}} {{amount}} @ {{rate}}',
+    stmt_err_pdf_unrecognized: 'Se leyeron {{count}} líneas de texto de este PDF, pero no se pudieron detectar filas de transacciones automáticamente. Revisa la vista previa o sube CSV/TXT.',
+    stmt_err_pdf_preview_label: 'Ver muestra del texto extraído'
   }
 } as const;
 

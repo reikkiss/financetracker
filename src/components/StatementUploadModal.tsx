@@ -536,6 +536,7 @@ export default function StatementUploadModal({
     statementType?: 'credit_card' | 'bank_account' | 'unknown';
     detectedCurrencies?: string[];
   } | null>(null);
+  const [pdfTextPreview, setPdfTextPreview] = useState<string[]>([]);
   const [drafts, setDrafts] = useState<ImportedTransactionDraft[]>([]);
   const [selectedCycleKey, setSelectedCycleKey] = useState<string>('');
 
@@ -553,6 +554,7 @@ export default function StatementUploadModal({
     setShowPdfPassword(false);
     setPasswordError(null);
     setDetectedInfo(null);
+    setPdfTextPreview([]);
     setIsParsing(false);
     setIsImporting(false);
   };
@@ -570,6 +572,7 @@ export default function StatementUploadModal({
     setShowPdfPassword(false);
     setPasswordError(null);
     setDetectedInfo(null);
+    setPdfTextPreview([]);
     setDrafts([]);
 
     await parseStatementFile(file);
@@ -617,8 +620,13 @@ export default function StatementUploadModal({
           language
         );
         if (pdfParsed.transactions.length > 0) {
+          setPdfTextPreview([]);
           data = pdfParsed;
+        } else if (pdfParsed.rawLines && pdfParsed.rawLines.length > 0) {
+          setPdfTextPreview(pdfParsed.rawLines.slice(0, 20));
+          throw new Error(t('stmt_err_pdf_unrecognized', { count: pdfParsed.rawLines.length }));
         } else {
+          setPdfTextPreview([]);
           throw new Error(t('stmt_err_no_pdf_tx'));
         }
       } else {
@@ -1226,9 +1234,21 @@ export default function StatementUploadModal({
 
         {/* Error banner */}
         {errorMsg && (
-          <div className="bg-rose-500/10 border border-rose-500/30 text-[#D70015] dark:text-rose-300 rounded-2xl px-4 py-2.5 text-xs flex items-center gap-2 shrink-0">
-            <AlertCircle className="w-4 h-4 shrink-0 text-[#D70015] dark:text-rose-400" />
-            <span>{errorMsg}</span>
+          <div className="bg-rose-500/10 border border-rose-500/30 text-[#D70015] dark:text-rose-300 rounded-2xl px-4 py-2.5 text-xs space-y-2 shrink-0">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 text-[#D70015] dark:text-rose-400" />
+              <span>{errorMsg}</span>
+            </div>
+            {pdfTextPreview.length > 0 && (
+              <details className="text-[11px] text-[#424245] dark:text-zinc-300">
+                <summary className="cursor-pointer font-medium hover:underline">
+                  {t('stmt_err_pdf_preview_label')}
+                </summary>
+                <pre className="mt-1.5 max-h-28 overflow-y-auto whitespace-pre-wrap rounded-xl bg-white/70 dark:bg-black/30 p-2 font-mono text-[10px] border border-black/[0.06] dark:border-white/10">
+                  {pdfTextPreview.join('\n')}
+                </pre>
+              </details>
+            )}
           </div>
         )}
 
