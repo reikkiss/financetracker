@@ -28,8 +28,10 @@ import {
   shiftMonthKey
 } from '../utils/financeMath';
 import {
+  CURRENCY_TOKEN_SOURCE,
   DateOrder,
   detectDateOrder,
+  normalizeCurrencyCode,
   parseFlexibleDate,
   stripDatesFromTitle
 } from '../utils/pdfStatementParser';
@@ -66,6 +68,7 @@ export interface ImportedTransactionDraft {
   isTransfer?: boolean;
   transferToBudgetId?: string;
   statementCycle?: string;
+  currency?: string;
 }
 
 function inferMajorityCycleKey(rows: { date: string }[], cutoffDay: number): string {
@@ -220,84 +223,193 @@ function normalizeDateToIso(
   return getTodayIsoLocal();
 }
 
+function detectInlineCurrency(raw: string): string {
+  const re = new RegExp(CURRENCY_TOKEN_SOURCE, 'gi');
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(raw || '')) !== null) {
+    const code = normalizeCurrencyCode(m[0]);
+    if (code) return code;
+  }
+  return '';
+}
+
 function parseCsvTransactionsLocally(
   text: string,
   fallbackCategories: string[],
   defaultTitle = 'Transaction'
-): any[] {
-  const lines = text
+): { transactions: any[]; detectedCurrencies: string[] } {
+  const cleanText = (text || '').replace(/^\uFEFF/, '');
+  const lines = cleanText
     .split(/\r?\n/)
     .map(l => l.trim())
     .filter(Boolean);
-  if (lines.length < 2) return [];
+  if (lines.length < 2) return { transactions: [], detectedCurrencies: [] };
 
-  const delimiter = lines[0].includes('\t') ? '\t' : lines[0].includes(';') && !lines[0].includes(',') ? ';' : ',';
   const normFold = (s: string) =>
     (s || '')
       .normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '')
       .toLowerCase();
-  const headers = parseCsvLine(lines[0], delimiter).map(h => normFold(h));
 
-  const findCol = (patterns: string[]) => headers.findIndex(h => patterns.some(p => h.includes(p)));
-  const dateIdx = findCol(['date', 'fecha', 'posted']);
-  const titleIdx = findCol(['desc', 'merchant', 'title', 'name', 'memo', 'concept', 'detail', 'detalle', 'movimiento', 'narration']);
-  const amountIdx = findCol(['amount', 'monto', 'value', 'total', 'importe']);
-  const debitIdx = findCol(['debit', 'cargo', 'withdrawal', 'outflow', 'retiro', 'salida']);
-  const creditIdx = findCol(['credit', 'abono', 'deposit', 'inflow', 'entrada']);
-  const catIdx = findCol(['cat']);
-  const typeIdx = findCol(['type', 'tipo', 'naturaleza']);
+  // Detect delimiter using the first 15 non-empty lines (skipping metadata preamble lines)
+  const sampleLines = lines.slice(0, 15);
+  const scoreDelim = (d: string) => {
+    const counts = sampleLines.map(l => parseCsvLine(l, d).length).filter(c => c >= 3);
+    if (counts.length === 0) return 0;
+    return counts.reduce((sum, c) => sum + c, 0);
+  };
+  const tabScore = scoreDelim('\t');
+  const semiScore = scoreDelim(';');
+  const commaScore = scoreDelim(',');
+  const delimiter =
+    tabScore > semiScore && tabScore > commaScore
+      ? '\t'
+      : semiScore > commaScore
+      ? ';'
+      : ',';
 
-  const parsedRows = lines.slice(1).map(line => parseCsvLine(line, delimiter)).filter(cols => cols.length >= 2);
+  // Scan the first 15 lines for the real header row (handles bank export preambles like BHD/Popular/Chase/Revolut)
+  const dateKeys = ['date', 'fecha', 'posted', 'posting', 'booking', 'operacion', 'data'];
+  const descKeys = ['desc', 'merchant', 'comercio', 'title', 'titulo', 'name', 'nombre', 'memo', 'concept', 'concepto', 'detail', 'detalle', 'movimiento', 'narration', 'payee', 'beneficiario', 'referencia'];
+  const amtKeys = ['amount', 'monto', 'valor', 'total', 'importe', 'sum', 'value'];
+  const debitKeys = ['debit', 'debito', 'cargo', 'withdrawal', 'outflow', 'retiro', 'salida', 'paid out', 'money out', 'egreso'];
+  const creditKeys = ['credit', 'credito', 'abono', 'deposit', 'deposito', 'inflow', 'entrada', 'paid in', 'money in', 'ingreso'];
+
+  const matchesColKey = (cell: string, keys: string[], kind?: 'date' | 'desc' | 'amt') => {
+    const t = cell.trim();
+    if (!t) return false;
+    if (kind === 'amt' && /\b(?:date|fecha)\b/.test(t)) return false;
+    if (kind === 'date' && /\b(?:desc|merchant|comercio|concept|detail|detalle|type|tipo|amount|monto|id|ref)\b/.test(t)) return false;
+    return keys.some(k => (k === 'value' ? t === 'value' || t === 'value (usd)' || /^value\b/.test(t) && !/\bdate\b/.test(t) : t.includes(k)));
+  };
+
+  const hasAny = (cells: string[], keys: string[], kind?: 'date' | 'desc' | 'amt') =>
+    cells.some(c => matchesColKey(c, keys, kind));
+
+  let headerLineIdx = 0;
+  let bestHeaderScore = -1;
+  for (let i = 0; i < Math.min(15, lines.length - 1); i++) {
+    const cols = parseCsvLine(lines[i], delimiter).map(h => normFold(h));
+    if (cols.length < 2) continue;
+    let score = 0;
+    if (hasAny(cols, dateKeys, 'date')) score += 3;
+    if (hasAny(cols, descKeys, 'desc')) score += 3;
+    if (hasAny(cols, amtKeys, 'amt') || hasAny(cols, debitKeys) || hasAny(cols, creditKeys)) score += 3;
+    if (cols.some(c => c.includes('balance') || c.includes('saldo'))) score += 1;
+    if (cols.some(c => c.includes('currency') || c.includes('moneda') || c.includes('divisa'))) score += 1;
+    // Penalize rows that look like transaction data (contain a date value or currency amount)
+    const looksLikeData = cols.some(c => /^\d{4}-\d{2}-\d{2}$/.test(c) || /^\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{2,4}$/.test(c) || /\d+[.,]\d{2}/.test(c));
+    if (looksLikeData) score -= 4;
+    if (score > bestHeaderScore) {
+      bestHeaderScore = score;
+      headerLineIdx = i;
+    }
+  }
+
+  const headers = parseCsvLine(lines[headerLineIdx], delimiter).map(h => normFold(h));
+  const findCol = (patterns: string[], kind?: 'date' | 'desc' | 'amt') =>
+    headers.findIndex(h => matchesColKey(h, patterns, kind));
+  const dateIdx = findCol(dateKeys, 'date');
+  const titleIdx = findCol(descKeys, 'desc');
+  const amountIdx = findCol(amtKeys, 'amt');
+  const debitIdx = findCol(debitKeys);
+  const creditIdx = findCol(creditKeys);
+  const balanceIdx = findCol(['balance', 'saldo']);
+  const catIdx = findCol(['cat', 'categoria', 'category']);
+  const typeIdx = findCol(['type', 'tipo', 'naturaleza', 'cr/dr', 'dr/cr']);
+  const currencyIdx = findCol(['currency', 'moneda', 'divisa', 'ccy', 'curr']);
+
+  const parsedRows = lines
+    .slice(headerLineIdx + 1)
+    .map(line => parseCsvLine(line, delimiter))
+    .filter(cols => cols.length >= 2);
   const now = new Date();
   const fallbackYear = now.getFullYear();
   const fallbackMonth = now.getMonth() + 1;
   const dateSamples = parsedRows.map(cols => (dateIdx >= 0 ? cols[dateIdx] : cols[0]) || '').filter(Boolean);
-  const csvDateOrder = detectDateOrder(dateSamples, headers.join(' '), undefined);
+  const preambleText = lines.slice(0, headerLineIdx + 1).join(' ');
+  const csvDateOrder = detectDateOrder(dateSamples, preambleText, undefined);
 
   const isDateLikeCell = (val: string) =>
     Boolean(parseFlexibleDate((val || '').trim(), fallbackYear, fallbackMonth, csvDateOrder));
 
+  const parseAmountCell = (val: string): { value: number; isNegative: boolean; isCredit: boolean; isDebit: boolean; hasPlus: boolean; currencyHint: string } => {
+    const raw = (val || '')
+      .replace(/[\u2212\u2013\u2014]/g, '-')
+      .replace(/[\u00A0\u202F]/g, ' ')
+      .trim();
+    if (!raw) {
+      return { value: 0, isNegative: false, isCredit: false, isDebit: false, hasPlus: false, currencyHint: '' };
+    }
+    const currencyHint = detectInlineCurrency(raw);
+    const hasParensNeg = /^\(.*\)$/.test(raw) || /\([\d.,\s]+\)/.test(raw);
+    const hasTrailingMinus = new RegExp(`\\d\\s*-(?:\\s*(?:${CURRENCY_TOKEN_SOURCE}|CR|DB|DR))?\\s*$`, 'i').test(raw);
+    const hasLeadingMinus = /^\s*-|-\s*\d/.test(raw);
+    const isNegative = hasParensNeg || hasTrailingMinus || hasLeadingMinus;
+    const isCredit = /\bcr\b/i.test(raw);
+    const isDebit = /\b(?:dr|db)\b/i.test(raw);
+    const hasPlus = /^\s*\+|\+\s*\d/.test(raw);
+
+    let cleaned = raw.replace(/(\d)\s+(?=\d{3}(?:[.,\s]|$))/g, '$1').replace(/[^0-9.,]/g, '');
+    if (!cleaned) {
+      return { value: 0, isNegative, isCredit, isDebit, hasPlus, currencyHint };
+    }
+    const lastComma = cleaned.lastIndexOf(',');
+    const lastDot = cleaned.lastIndexOf('.');
+    if (lastComma > lastDot && lastComma >= cleaned.length - 3) {
+      cleaned = cleaned.replace(/\./g, '').replace(',', '.');
+    } else if (lastDot > lastComma && lastDot >= cleaned.length - 3) {
+      cleaned = cleaned.replace(/,/g, '');
+    } else if (lastComma >= 0 && lastDot < 0) {
+      // Single comma: decimal if 1-2 digits after, otherwise thousands separator
+      cleaned = cleaned.length - lastComma - 1 <= 2 ? cleaned.replace(',', '.') : cleaned.replace(/,/g, '');
+    } else {
+      cleaned = cleaned.replace(/,/g, '');
+    }
+    const n = parseFloat(cleaned);
+    return {
+      value: isNaN(n) ? 0 : Math.abs(n),
+      isNegative,
+      isCredit,
+      isDebit,
+      hasPlus,
+      currencyHint
+    };
+  };
+
+  const detectedCurrencySet = new Set<string>();
   const results: any[] = [];
   for (let i = 0; i < parsedRows.length; i++) {
     const cols = parsedRows[i];
 
-    const cleanNum = (val: string) => {
-      let cleaned = (val || '').trim().replace(/[^0-9.,-]/g, '');
-      if (!cleaned) return 0;
-      const lastComma = cleaned.lastIndexOf(',');
-      const lastDot = cleaned.lastIndexOf('.');
-      if (lastComma > lastDot && lastComma >= cleaned.length - 3) {
-        cleaned = cleaned.replace(/\./g, '').replace(',', '.');
-      } else {
-        cleaned = cleaned.replace(/,/g, '');
-      }
-      const n = parseFloat(cleaned);
-      return isNaN(n) ? 0 : n;
-    };
-
     let amount = 0;
     let type: 'income' | 'expense' = 'expense';
+    let rowCurrency = currencyIdx >= 0 ? normalizeCurrencyCode(cols[currencyIdx] || '') : '';
 
     if (debitIdx >= 0 || creditIdx >= 0) {
-      const deb = debitIdx >= 0 ? Math.abs(cleanNum(cols[debitIdx])) : 0;
-      const cred = creditIdx >= 0 ? Math.abs(cleanNum(cols[creditIdx])) : 0;
-      if (cred > 0 && deb === 0) {
-        amount = cred;
+      const deb = debitIdx >= 0 ? parseAmountCell(cols[debitIdx]) : { value: 0, isNegative: false, isCredit: false, isDebit: false, hasPlus: false, currencyHint: '' };
+      const cred = creditIdx >= 0 ? parseAmountCell(cols[creditIdx]) : { value: 0, isNegative: false, isCredit: false, isDebit: false, hasPlus: false, currencyHint: '' };
+      if (cred.value > 0 && deb.value === 0) {
+        amount = cred.value;
         type = 'income';
+        if (!rowCurrency && cred.currencyHint) rowCurrency = cred.currencyHint;
       } else {
-        amount = deb || cred;
+        amount = deb.value || cred.value;
         type = 'expense';
+        if (!rowCurrency) rowCurrency = deb.currencyHint || cred.currencyHint;
       }
     } else if (amountIdx >= 0) {
       const rawCell = cols[amountIdx] || '';
-      const rawAmt = cleanNum(rawCell);
-      amount = Math.abs(rawAmt);
+      const parsedAmt = parseAmountCell(rawCell);
+      amount = parsedAmt.value;
+      if (!rowCurrency && parsedAmt.currencyHint) rowCurrency = parsedAmt.currencyHint;
       if (typeIdx >= 0) {
         const tStr = normFold(cols[typeIdx] || '').trim();
         type =
           tStr === 'cr' ||
           tStr === 'c' ||
+          tStr === 'in' ||
+          tStr === 'inflow' ||
           tStr.includes('inc') ||
           tStr.includes('cred') ||
           tStr.includes('dep') ||
@@ -306,12 +418,14 @@ function parseCsvTransactionsLocally(
           tStr.includes('entrad')
             ? 'income'
             : 'expense';
-      } else if (rawAmt > 0 && (rawCell.includes('+') || /\bcr\b/i.test(rawCell))) {
+      } else if (parsedAmt.isDebit || parsedAmt.isNegative) {
+        type = 'expense';
+      } else if (parsedAmt.hasPlus || parsedAmt.isCredit) {
         type = 'income';
-      } else if (rawAmt > 0) {
+      } else if (amount > 0) {
         const rowTitleFold = normFold((titleIdx >= 0 ? cols[titleIdx] : cols[1]) || '');
         if (
-          /\b(?:deposito|nomina|salary|payroll|transf(?:erencia)?\s+rec|credit[oa]|nota\s+de\s+credit|n\.?\s*c\.?|reembolso|devolucion|cashback|intereses?\s+ganad)\b/i.test(
+          /\b(?:deposito|nomina|salary|payroll|transf(?:erencia)?\s+rec|credit[oa]|nota\s+de\s+credit|n\.?\s*c\.?|reembolso|refund|devolucion|cashback|intereses?\s+ganad)\b/i.test(
             rowTitleFold
           )
         ) {
@@ -321,18 +435,24 @@ function parseCsvTransactionsLocally(
     }
 
     if (amount <= 0) continue;
+    if (rowCurrency) detectedCurrencySet.add(rowCurrency);
 
-    const date = normalizeDateToIso(dateIdx >= 0 ? cols[dateIdx] : cols[0], fallbackYear, fallbackMonth, csvDateOrder);
+    const rawDateCell = dateIdx >= 0 ? cols[dateIdx] : cols[0];
+    if (!rawDateCell || !isDateLikeCell(rawDateCell)) {
+      // Skip footer/total rows that don't carry a valid date when a date column is mapped
+      if (dateIdx >= 0 && bestHeaderScore >= 3) continue;
+    }
+    const date = normalizeDateToIso(rawDateCell, fallbackYear, fallbackMonth, csvDateOrder);
     let rawTitleCell = titleIdx >= 0 ? cols[titleIdx] : '';
     if (!rawTitleCell) {
-      // Skip date columns (e.g. second "Fecha Posteo" column) and numeric/amount columns when falling back
-      const excluded = new Set([dateIdx, amountIdx, debitIdx, creditIdx, catIdx, typeIdx].filter(idx => idx >= 0));
+      // Skip date, numeric, balance, and currency columns when falling back
+      const excluded = new Set([dateIdx, amountIdx, debitIdx, creditIdx, balanceIdx, catIdx, typeIdx, currencyIdx].filter(idx => idx >= 0));
       const fallbackIdx = cols.findIndex((cell, idx) => {
         if (excluded.has(idx)) return false;
         const trimmed = (cell || '').trim();
         if (!trimmed) return false;
         if (isDateLikeCell(trimmed)) return false;
-        if (/^[+\-\(]?\$?[\d.,]+\)?$/.test(trimmed)) return false;
+        if (/^[+\-\(\u2212\u2013]?\$?[\d.,\s]+\)?-?$/.test(trimmed)) return false;
         return true;
       });
       rawTitleCell = fallbackIdx >= 0 ? cols[fallbackIdx] : '';
@@ -349,7 +469,12 @@ function parseCsvTransactionsLocally(
       fallbackCategories.find(c => c.toLowerCase() === rawCat.trim().toLowerCase()) ||
       rawCat.trim() ||
       'Other';
-    const isPayment = /payment|pago|abono/i.test(title);
+    const foldedTitle = normFold(title);
+    const isPayment =
+      type === 'expense' &&
+      /\b(?:su\s+pago|pago\s+(?:recibido|a\s+(?:tu\s+)?tarjeta|tarjeta|tc|prestamo|minimo|en\s+linea|movil|ib|web|online|de\s+tarjeta|de\s+cuota|de\s+prestamo)|recibo\s+de\s+pago|abono\s+(?:a\s+)?(?:tarjeta|prestamo|cuota|capital)|payment\s+(?:received|thank\s+you)|thank\s+you\s*-\s*payment|pay\s+thank\s+you|online\s+payment|autopay|bill\s*pay|card\s+payment|loan\s+payment)\b/i.test(
+        foldedTitle
+      );
 
     results.push({
       title,
@@ -358,10 +483,14 @@ function parseCsvTransactionsLocally(
       category: matchedCat.slice(0, 45),
       date,
       notes: '',
-      isLoanPayment: isPayment
+      isLoanPayment: isPayment,
+      ...(rowCurrency ? { currency: rowCurrency } : {})
     });
   }
-  return results;
+  return {
+    transactions: results,
+    detectedCurrencies: Array.from(detectedCurrencySet)
+  };
 }
 
 interface StatementUploadModalProps {
@@ -372,6 +501,7 @@ interface StatementUploadModalProps {
   availableCategories: string[];
   currencyCode: string;
   currencySymbol: string;
+  fxRateUsdToDop?: number;
   onImportTransactions: (rows: ImportedTransactionDraft[]) => Promise<void>;
   onOpenCreateBudget?: () => void;
 }
@@ -384,6 +514,7 @@ export default function StatementUploadModal({
   availableCategories,
   currencyCode,
   currencySymbol,
+  fxRateUsdToDop = 60.5,
   onImportTransactions,
   onOpenCreateBudget
 }: StatementUploadModalProps) {
@@ -399,7 +530,12 @@ export default function StatementUploadModal({
   const [pdfPassword, setPdfPassword] = useState('');
   const [showPdfPassword, setShowPdfPassword] = useState(false);
   const [passwordError, setPasswordError] = useState<string | null>(null);
-  const [detectedInfo, setDetectedInfo] = useState<{ accountName: string; period: string } | null>(null);
+  const [detectedInfo, setDetectedInfo] = useState<{
+    accountName: string;
+    period: string;
+    statementType?: 'credit_card' | 'bank_account' | 'unknown';
+    detectedCurrencies?: string[];
+  } | null>(null);
   const [drafts, setDrafts] = useState<ImportedTransactionDraft[]>([]);
   const [selectedCycleKey, setSelectedCycleKey] = useState<string>('');
 
@@ -458,14 +594,15 @@ export default function StatementUploadModal({
         if (!text.trim()) {
           throw new Error(t('stmt_err_empty_file'));
         }
-        const localRows = parseCsvTransactionsLocally(text, availableCategories, t('common_transaction'));
-        if (localRows.length === 0) {
+        const csvParsed = parseCsvTransactionsLocally(text, availableCategories, t('common_transaction'));
+        if (csvParsed.transactions.length === 0) {
           throw new Error(t('stmt_err_no_csv_tx'));
         }
         data = {
           detectedAccountName: file.name.replace(/\.[^/.]+$/, ''),
           statementPeriod: '',
-          transactions: localRows
+          detectedCurrencies: csvParsed.detectedCurrencies,
+          transactions: csvParsed.transactions
         };
       } else if (isPdf) {
         if (file.size > 15 * 1024 * 1024) {
@@ -543,13 +680,16 @@ export default function StatementUploadModal({
           budgetId: activeBudgetId || '',
           isLoanPayment: Boolean(txRow.isLoanPayment),
           isTransfer: false,
-          transferToBudgetId: ''
+          transferToBudgetId: '',
+          ...(txRow.currency ? { currency: String(txRow.currency).toUpperCase() } : {})
         };
       });
 
       setDetectedInfo({
         accountName: data.detectedAccountName || '',
-        period: data.statementPeriod || ''
+        period: data.statementPeriod || '',
+        statementType: data.statementType,
+        detectedCurrencies: Array.isArray(data.detectedCurrencies) ? data.detectedCurrencies : []
       });
       setDrafts(extracted);
 
@@ -649,6 +789,86 @@ export default function StatementUploadModal({
   const nonDuplicateDrafts = drafts.filter(d => !d.isDuplicate);
   const selectedDrafts = drafts.filter(d => d.selected && d.amount > 0 && d.title.trim().length > 0);
   const allSelected = nonDuplicateDrafts.length > 0 && nonDuplicateDrafts.every(d => d.selected);
+  const baseCurUpper = (currencyCode || '').toUpperCase();
+  const safeFxRate = fxRateUsdToDop && fxRateUsdToDop > 0 ? fxRateUsdToDop : 60.5;
+  const foreignDrafts = drafts.filter(
+    d => d.currency && d.currency.toUpperCase() !== baseCurUpper
+  );
+  const foreignCurrencies = Array.from(
+    new Set(foreignDrafts.map(d => (d.currency || '').toUpperCase()).filter(Boolean))
+  );
+  const convertibleDrafts = foreignDrafts.filter(d => {
+    const dc = (d.currency || '').toUpperCase();
+    return (baseCurUpper === 'DOP' && dc === 'USD') || (baseCurUpper === 'USD' && dc === 'DOP');
+  });
+
+  const handleConvertForeignCurrencies = () => {
+    if (convertibleDrafts.length === 0) return;
+    const targetObj = budgets.find(b => b.id === latestBudgetIdRef.current);
+    const activeBudgetId = latestBudgetIdRef.current;
+
+    setDrafts(prev => {
+      const converted = prev.map(d => {
+        const dc = (d.currency || '').toUpperCase();
+        let nextAmount = d.amount;
+        if (baseCurUpper === 'DOP' && dc === 'USD') {
+          nextAmount = Math.round(d.amount * safeFxRate * 100) / 100;
+        } else if (baseCurUpper === 'USD' && dc === 'DOP') {
+          nextAmount = Math.round((d.amount / safeFxRate) * 100) / 100;
+        } else {
+          return d;
+        }
+        const convNote = t('stmt_currency_converted_note', {
+          currency: dc,
+          amount: d.amount.toFixed(2),
+          rate: safeFxRate
+        });
+        return {
+          ...d,
+          amount: nextAmount,
+          currency: baseCurUpper,
+          notes: d.notes ? `${d.notes} | ${convNote}` : convNote
+        };
+      });
+
+      const existingCounts = new Map<string, number>();
+      existingTransactions.forEach(et => {
+        if (!isTxInSameAccount(et, activeBudgetId, targetObj)) return;
+        const k = makeTxDedupKey(et.title, et.amount, et.date, et.type);
+        existingCounts.set(k, (existingCounts.get(k) || 0) + 1);
+      });
+      const usedTransferIds = new Set<string>();
+
+      return converted.map(d => {
+        const k = makeTxDedupKey(d.title, d.amount, d.date, d.type);
+        const rem = existingCounts.get(k) || 0;
+        const isExactDup = rem > 0;
+        if (isExactDup) existingCounts.set(k, rem - 1);
+        const isMatchedTransfer =
+          !isExactDup &&
+          consumeMatchingTransferInDb(
+            existingTransactions,
+            activeBudgetId,
+            {
+              title: d.title,
+              amount: d.amount,
+              date: d.date,
+              type: d.type,
+              isLoanPayment: d.isLoanPayment,
+              isTransfer: d.isTransfer
+            },
+            usedTransferIds
+          );
+        const nextDup = isExactDup || isMatchedTransfer;
+        return {
+          ...d,
+          isDuplicate: nextDup,
+          isMatchedTransfer,
+          selected: nextDup ? false : d.isDuplicate ? true : d.selected
+        };
+      });
+    });
+  };
 
   const toggleAll = () => {
     const next = !allSelected;
@@ -1063,6 +1283,34 @@ export default function StatementUploadModal({
           </div>
         )}
 
+        {/* Foreign Currency Mismatch Warning Banner */}
+        {foreignDrafts.length > 0 && (
+          <div className="bg-amber-500/10 border border-amber-500/30 text-[#B25000] dark:text-amber-300 rounded-2xl px-4 py-2 text-xs flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <span className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 text-[#B25000] dark:text-amber-400" />
+              <span>
+                {t('stmt_currency_mismatch_banner', {
+                  currencies: foreignCurrencies.join(', '),
+                  base: baseCurUpper
+                })}
+              </span>
+            </span>
+            {convertibleDrafts.length > 0 && (
+              <button
+                type="button"
+                onClick={handleConvertForeignCurrencies}
+                className="px-3 py-1 rounded-full bg-amber-500 hover:bg-amber-400 text-black text-[11px] font-semibold transition shrink-0"
+              >
+                {t('stmt_currency_convert_btn', {
+                  count: convertibleDrafts.length,
+                  base: baseCurUpper,
+                  rate: safeFxRate
+                })}
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Auto-created Category Budgets Preview */}
         {(() => {
           if (selectedDrafts.length === 0) return null;
@@ -1121,7 +1369,7 @@ export default function StatementUploadModal({
                   <th className="p-2.5 font-medium w-36">{t('stmt_col_account')}</th>
                   <th className="p-2.5 font-medium w-36">{t('stmt_col_transfer_to')}</th>
                   <th className="p-2.5 font-medium w-28">{t('stmt_col_type')}</th>
-                  <th className="p-2.5 font-medium w-28 text-right">{t('stmt_col_amount', { currency: currencySymbol })}</th>
+                  <th className="p-2.5 font-medium w-36 text-right">{t('stmt_col_amount', { currency: currencySymbol })}</th>
                   <th className="p-2.5 font-medium w-20 text-center">{t('stmt_col_payment')}</th>
                   <th className="p-2.5 w-9"></th>
                 </tr>
@@ -1261,14 +1509,24 @@ export default function StatementUploadModal({
                       </select>
                     </td>
                     <td className="p-2">
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        value={row.amount}
-                        onChange={e => updateDraft(row.tempId, { amount: parseFloat(e.target.value) || 0 })}
-                        className="w-full bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/10 rounded-lg px-2 py-1 text-xs text-right font-semibold text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-[#0071E3]"
-                      />
+                      <div className="flex items-center justify-end gap-1">
+                        {row.currency && row.currency.toUpperCase() !== baseCurUpper && (
+                          <span
+                            title={t('stmt_currency_badge_tip', { currency: row.currency.toUpperCase() })}
+                            className="shrink-0 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[#B25000] dark:text-amber-300 text-[10px] font-semibold"
+                          >
+                            {row.currency.toUpperCase()}
+                          </span>
+                        )}
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={row.amount}
+                          onChange={e => updateDraft(row.tempId, { amount: parseFloat(e.target.value) || 0 })}
+                          className="w-full min-w-[74px] bg-[#F5F5F7] dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/10 rounded-lg px-2 py-1 text-xs text-right font-semibold text-[#1D1D1F] dark:text-white tabular-nums focus:outline-none focus:border-[#0071E3]"
+                        />
+                      </div>
                     </td>
                     <td className="p-2 text-center">
                       <input

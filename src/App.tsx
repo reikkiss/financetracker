@@ -3416,6 +3416,7 @@ export default function App() {
         availableCategories={availableCategories}
         currencyCode={baseCurrencyCode}
         currencySymbol={currencySymbol}
+        fxRateUsdToDop={fxRateUsdToDop}
         onImportTransactions={handleImportStatementTransactions}
         onOpenCreateBudget={() => setIsAddBudgetOpen(true)}
       />

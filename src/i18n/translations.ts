@@ -1228,7 +1228,11 @@ export const translations = {
     stmt_footer_selected: '{{selected}} of {{total}} transactions selected',
     stmt_footer_target: ' • Target: {{name}}',
     stmt_importing: 'Importing transactions...',
-    stmt_import_cta: 'Import {{count}} Transactions'
+    stmt_import_cta: 'Import {{count}} Transactions',
+    stmt_currency_mismatch_banner: 'Detected foreign currency amounts ({{currencies}}) while your account is in {{base}}. Review or convert them before importing.',
+    stmt_currency_convert_btn: 'Convert {{count}} to {{base}} (1 USD = {{rate}} DOP)',
+    stmt_currency_badge_tip: 'Original statement currency: {{currency}}',
+    stmt_currency_converted_note: 'Converted from {{currency}} {{amount}} @ {{rate}}'
   },
 
   es: {
@@ -2373,7 +2377,11 @@ export const translations = {
     stmt_footer_selected: '{{selected}} de {{total}} transacciones seleccionadas',
     stmt_footer_target: ' • Destino: {{name}}',
     stmt_importing: 'Importando transacciones...',
-    stmt_import_cta: 'Importar {{count}} Transacciones'
+    stmt_import_cta: 'Importar {{count}} Transacciones',
+    stmt_currency_mismatch_banner: 'Se detectaron montos en otra moneda ({{currencies}}) mientras tu cuenta está en {{base}}. Revísalos o conviértelos antes de importar.',
+    stmt_currency_convert_btn: 'Convertir {{count}} a {{base}} (1 USD = {{rate}} DOP)',
+    stmt_currency_badge_tip: 'Moneda original del estado: {{currency}}',
+    stmt_currency_converted_note: 'Convertido de {{currency}} {{amount}} @ {{rate}}'
   }
 } as const;
 
