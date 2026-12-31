@@ -664,6 +664,7 @@ export default function BudgetsPage({
             const postCutoffPaymentIds = new Set(postCutoffPaymentsTowardDue.map((tx: any) => tx.id));
             const previousStatementBalance = ccSummary?.previousStatementBalance ?? 0;
             const priorUnpaidRemaining = ccSummary?.priorUnpaidRemaining ?? 0;
+            const priorCreditCarryover = ccSummary?.priorCreditCarryover ?? 0;
             const paymentsMadeInWindowTotal = ccSummary?.paymentsMadeInWindowTotal ?? 0;
             const paymentsInWindowForCurrentTotal = ccSummary?.paymentsInWindowForCurrentTotal ?? 0;
             const cycleChargesTotal = ccSummary?.cycleChargesTotal ?? 0;
@@ -700,6 +701,7 @@ export default function BudgetsPage({
             const isHistoricalCardCycle = isPreTrackingCycle || isPreAnchorCycle;
             const hasNonZeroCycleDetails =
               priorUnpaidRemaining > 0 ||
+              priorCreditCarryover > 0 ||
               paymentsMadeInWindowTotal > 0 ||
               currentCycleUnlistedAdjustment > 0 ||
               cycleCreditsTotal > 0 ||
@@ -1382,6 +1384,16 @@ export default function BudgetsPage({
                             </span>
                             <span className="font-semibold text-[#D70015] dark:text-rose-400 shrink-0">
                               {currencySymbol}{priorUnpaidRemaining.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                            </span>
+                          </div>
+                        )}
+                        {priorCreditCarryover > 0 && (
+                          <div className="flex items-center justify-between gap-2 text-[#248A3D] dark:text-emerald-400">
+                            <span className="font-medium">
+                              {t('bud_cc_prior_credit_carryover')}
+                            </span>
+                            <span className="font-semibold shrink-0">
+                              -{currencySymbol}{priorCreditCarryover.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                             </span>
                           </div>
                         )}

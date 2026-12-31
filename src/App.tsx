@@ -62,6 +62,7 @@ import {
   getTodayIsoLocal,
   shouldRouteTransactionToOpeningBalance,
   isTransactionPreCardAnchor,
+  isCreditCardPaymentTx,
   parseDayOfMonth,
   getActiveCreditCardCycleKey,
   getCreditCardCycleForMonth,
@@ -1031,7 +1032,7 @@ export default function App() {
     const isLoan = (b?: Budget) => b?.accountType === 'loan';
 
     const applyCreditCardTxDelta = (card: Budget) => {
-      if (isTransactionPreCardAnchor(tx, card)) return;
+      if (!isCreditCardPaymentTx(tx, card) && isTransactionPreCardAnchor(tx, card)) return;
       const baseSum = calculateCreditCardCycleSummary(card, null, ledgerBefore);
       const cardWithOpening: Budget =
         baseSum.openingDebt > 0 && (Number(card.openingBalance) || 0) <= 0
@@ -1151,7 +1152,7 @@ export default function App() {
     const isLoan = (b?: Budget) => b?.accountType === 'loan';
 
     const revertCreditCardTxDelta = (card: Budget) => {
-      if (isTransactionPreCardAnchor(tx, card)) return;
+      if (!isCreditCardPaymentTx(tx, card) && isTransactionPreCardAnchor(tx, card)) return;
       const baseSum = calculateCreditCardCycleSummary(card, null, ledgerBefore);
       const cardWithOpening: Budget =
         baseSum.openingDebt > 0 && (Number(card.openingBalance) || 0) <= 0

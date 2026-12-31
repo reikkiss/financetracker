@@ -1727,21 +1727,20 @@ export function calculateCreditCardCycleSummary<
       }
     } else if (isCardPayment) {
       allTimePayments += amt;
-      if (!isPreAnchor) {
-        const dateWindowKeyAll = getTransactionCreditCardCycleKey(t.date || '', resolvedCutoffDay);
-        const appliedKeyAll = getCreditCardPaymentAppliedCycleKey(t.date || '', resolvedCutoffDay, t.statementCycle);
-        paymentsAppliedByCycle[appliedKeyAll] = (paymentsAppliedByCycle[appliedKeyAll] || 0) + amt;
-        const inTrackedPeriod =
-          !trackingStartCycle ||
-          dateWindowKeyAll >= trackingStartCycle ||
-          appliedKeyAll >= trackingStartCycle;
-        if (inTrackedPeriod) {
-          trackedPayments += amt;
-          trackedPaymentsAppliedByCycle[appliedKeyAll] =
-            (trackedPaymentsAppliedByCycle[appliedKeyAll] || 0) + amt;
-          if (trackingStartCycle && appliedKeyAll < trackingStartCycle) {
-            paymentsSettlingPreStartInTrackedWindow += amt;
-          }
+      const dateWindowKeyAll = getTransactionCreditCardCycleKey(t.date || '', resolvedCutoffDay);
+      const appliedKeyAll = getCreditCardPaymentAppliedCycleKey(t.date || '', resolvedCutoffDay, t.statementCycle);
+      paymentsAppliedByCycle[appliedKeyAll] = (paymentsAppliedByCycle[appliedKeyAll] || 0) + amt;
+      const inTrackedPeriod =
+        !trackingStartCycle ||
+        isPreAnchor ||
+        dateWindowKeyAll >= trackingStartCycle ||
+        appliedKeyAll >= trackingStartCycle;
+      if (inTrackedPeriod) {
+        trackedPayments += amt;
+        trackedPaymentsAppliedByCycle[appliedKeyAll] =
+          (trackedPaymentsAppliedByCycle[appliedKeyAll] || 0) + amt;
+        if (trackingStartCycle && appliedKeyAll < trackingStartCycle && !isPreAnchor) {
+          paymentsSettlingPreStartInTrackedWindow += amt;
         }
       }
     }
@@ -1800,13 +1799,6 @@ export function calculateCreditCardCycleSummary<
         t.statementCycle
       );
 
-      if (!isHistoricalCycle && isPreAnchor) {
-        if (dateWindowKey === cycleInfo.cycleKey || appliedCycleKey === cycleInfo.cycleKey) {
-          preAnchorExcludedCountInCycle += 1;
-        }
-        continue;
-      }
-
       if (dateWindowKey === cycleInfo.cycleKey) {
         cardPaymentsMadeInWindow.push(t);
       }
@@ -1819,14 +1811,20 @@ export function calculateCreditCardCycleSummary<
         } else if (
           !isHistoricalCycle &&
           dateWindowKey === cycleInfo.cycleKey &&
-          (!trackingStartCycle || dateWindowKey >= trackingStartCycle || appliedCycleKey >= trackingStartCycle)
+          (!trackingStartCycle ||
+            isPreAnchor ||
+            dateWindowKey >= trackingStartCycle ||
+            appliedCycleKey >= trackingStartCycle)
         ) {
           paymentsInWindowForCurrent += amt;
         }
       } else if (
         !isHistoricalCycle &&
         appliedCycleKey < cycleInfo.cycleKey &&
-        (!trackingStartCycle || dateWindowKey >= trackingStartCycle || appliedCycleKey >= trackingStartCycle)
+        (!trackingStartCycle ||
+          isPreAnchor ||
+          dateWindowKey >= trackingStartCycle ||
+          appliedCycleKey >= trackingStartCycle)
       ) {
         if (dateWindowKey < cycleInfo.cycleKey) {
           priorPaymentsBeforeWindow += amt;
@@ -1845,8 +1843,10 @@ export function calculateCreditCardCycleSummary<
   const cleanTrackedPayments = Number(trackedPayments.toFixed(2));
   const cleanPaymentsSettlingPreStart = Number(paymentsSettlingPreStartInTrackedWindow.toFixed(2));
 
-  // Roll credit card debt cycle-by-cycle so a payment settling a prior cycle whose charges
-  // were not registered never goes negative and discounts the current cycle's new charges.
+  // Roll credit card debt cycle-by-cycle. Overpayments (and payments when an explicit opening
+  // balance / anchor date is configured) carry forward as a credit into subsequent cycles.
+  // Only payments settling an unregistered prior cycle with no opening balance and zero debt
+  // are prevented from discounting newer charges.
   const trackedCycleKeys = Array.from(
     new Set([
       ...Object.keys(trackedChargesByCycle),
@@ -1854,15 +1854,21 @@ export function calculateCreditCardCycleSummary<
     ])
   ).sort();
 
+  const allowOverpaymentCarryover = hasExplicitOpening;
   let runningRolledDebt = explicitOpeningDebt;
   let unbackedPriorPaymentsSum = 0;
   for (const k of trackedCycleKeys) {
     const cNetCharges = trackedChargesByCycle[k] || 0;
     const cPayments = trackedPaymentsAppliedByCycle[k] || 0;
-    const debtBeforePayment = Math.max(0, Number((runningRolledDebt + cNetCharges).toFixed(2)));
-    const overflow = Math.max(0, Number((cPayments - debtBeforePayment).toFixed(2)));
-    unbackedPriorPaymentsSum += overflow;
-    runningRolledDebt = Math.max(0, Number((debtBeforePayment - cPayments).toFixed(2)));
+    const debtBeforePayment = Number((runningRolledDebt + cNetCharges).toFixed(2));
+    if (allowOverpaymentCarryover || runningRolledDebt < -0.01 || debtBeforePayment > 0.01) {
+      runningRolledDebt = Number((debtBeforePayment - cPayments).toFixed(2));
+    } else {
+      const positiveDebtBeforePayment = Math.max(0, debtBeforePayment);
+      const overflow = Math.max(0, Number((cPayments - positiveDebtBeforePayment).toFixed(2)));
+      unbackedPriorPaymentsSum += overflow;
+      runningRolledDebt = Math.max(0, Number((positiveDebtBeforePayment - cPayments).toFixed(2)));
+    }
   }
 
   const flatLedgerNetDebt = Math.max(
@@ -2001,7 +2007,8 @@ export function calculateCreditCardCycleSummary<
   }
 
   // 1. Closing statement balance of cycle K-1 (rolled cycle-by-cycle from explicitOpeningDebt only;
-  // never treat unrecorded balance used differences like overdraft fees as unpaid prior-cycle debt)
+  // never treat unrecorded balance used differences like overdraft fees as unpaid prior-cycle debt).
+  // Preserve negative balances as credit carryover into cycle K.
   let runningPrevBal = explicitOpeningDebt;
   if (cycleInfo) {
     const priorCycleKeys = Array.from(
@@ -2016,16 +2023,22 @@ export function calculateCreditCardCycleSummary<
     for (const k of priorCycleKeys) {
       const cNetCharges = trackedChargesByCycle[k] || 0;
       const cPaymentsBeforeK = paymentsAppliedBeforeKByCycle[k] || 0;
-      runningPrevBal = Math.max(
-        0,
-        Number((runningPrevBal + cNetCharges - cPaymentsBeforeK).toFixed(2))
-      );
+      const debtBeforePayment = Number((runningPrevBal + cNetCharges).toFixed(2));
+      if (allowOverpaymentCarryover || runningPrevBal < -0.01 || debtBeforePayment > 0.01) {
+        runningPrevBal = Number((debtBeforePayment - cPaymentsBeforeK).toFixed(2));
+      } else {
+        runningPrevBal = Math.max(
+          0,
+          Number((Math.max(0, debtBeforePayment) - cPaymentsBeforeK).toFixed(2))
+        );
+      }
     }
   }
   const previousStatementBalance = Math.max(0, Number(runningPrevBal.toFixed(2)));
+  const priorCreditFromEarlierCycles = Math.max(0, Number((-runningPrevBal).toFixed(2)));
 
-  // 2. Apply payments made during cycle K's dates toward K-1's statement balance.
-  // Never allow a prior-cycle payment to go negative and discount cycle K's own purchases.
+  // 2. Apply payments made during cycle K's dates toward K-1's statement balance,
+  // carrying any overpayment forward as a credit into cycle K.
   const hasActivityInCycle =
     cardChargesInCycle.length > 0 ||
     cardCreditsInCycle.length > 0 ||
@@ -2053,9 +2066,15 @@ export function calculateCreditCardCycleSummary<
   // K-1's payment due date has already passed (or K is closed), and the anchor isn't mid-cycle inside K.
   const priorUnpaidRemaining =
     hasActivityInCycle && isPrevCyclePastDue && !anchorIsInsideThisCycle ? rawPriorUnpaid : 0;
-  const priorCreditCarryover = 0;
   const paymentsAppliedToPrior = Number(
     Math.min(previousStatementBalance, cleanPaymentsInWindowForPrior).toFixed(2)
+  );
+  const excessInWindowForPrior =
+    allowOverpaymentCarryover || previousStatementBalance > 0.01
+      ? Math.max(0, Number((cleanPaymentsInWindowForPrior - previousStatementBalance).toFixed(2)))
+      : 0;
+  const priorCreditCarryover = Number(
+    (priorCreditFromEarlierCycles + excessInWindowForPrior).toFixed(2)
   );
 
   // Attribute an unrecorded difference (e.g. overdraft fee / sobregiro) to the latest cycle with
@@ -2080,14 +2099,16 @@ export function calculateCreditCardCycleSummary<
       ? unrecordedBalanceDiff
       : 0;
 
-  // 3. Cycle K's own new purchases (minus cycle refunds/cashback) + current-cycle overdraft/unlisted charges
+  // 3. Cycle K's own new purchases (minus cycle refunds/cashback and prior credit carryover)
+  // + current-cycle overdraft/unlisted charges
   const rawStatementAtCutoff = Number(
     (
       priorUnpaidRemaining +
       cycleChargesTotal -
       cycleCreditsTotal +
       currentCycleUnlistedAdjustment -
-      cleanPaymentsInWindowForCurrent
+      cleanPaymentsInWindowForCurrent -
+      priorCreditCarryover
     ).toFixed(2)
   );
   const statementBalanceAtCutoff = Math.max(0, rawStatementAtCutoff);
@@ -2100,7 +2121,13 @@ export function calculateCreditCardCycleSummary<
   const cycleOwnNetRemaining = Math.max(
     0,
     Number(
-      (cycleChargesTotal - cycleCreditsTotal + currentCycleUnlistedAdjustment - cyclePaymentsTotal).toFixed(2)
+      (
+        cycleChargesTotal -
+        cycleCreditsTotal +
+        currentCycleUnlistedAdjustment -
+        cyclePaymentsTotal -
+        priorCreditCarryover
+      ).toFixed(2)
     )
   );
 
